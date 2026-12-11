@@ -1,0 +1,6 @@
+.git
+.github
+*.m3u
+*.m3u8
+*.xml
+.env

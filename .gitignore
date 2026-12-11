@@ -1,0 +1,7 @@
+/dist/
+/iptv-cleaner
+/data/
+*.m3u
+*.m3u8
+*.xml.gz
+.env
