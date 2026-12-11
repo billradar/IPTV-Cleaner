@@ -1,0 +1,22 @@
+# IPTV Cleaner
+
+Self-hosted IPTV playlist aggregation, validation, deduplication and quality ranking service.
+
+## Goal
+
+Combine user-provided M3U subscriptions into one clean, automatically refreshed M3U playlist with one preferred stream per verified channel. Clients connect directly to the original streams; the service does not relay or transcode video.
+
+## Target platforms (required)
+
+- Linux AMD64 (`linux/amd64`, x86_64)
+- Linux ARM64 (`linux/arm64`, aarch64)
+
+Both architectures are first-class targets for native binaries, Docker images and CI verification. The planned stack is Go, SQLite, FFmpeg/FFprobe, and a web administration interface. Use bounded concurrency for small ARM servers.
+
+## Development status
+
+Initial development. No production-ready service or verified best-stream output yet.
+
+Planned stages: M3U parsing/aggregation; stream health probes; channel identity and ranking; atomic scheduled publication; XMLTV/EPG; web administration; multi-architecture packaging and release automation.
+
+Only add subscriptions and streams you are authorized to access. Never commit private URLs or tokens.
