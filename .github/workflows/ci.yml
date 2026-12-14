@@ -22,9 +22,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Install media tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Test and vet
         run: |
-          go test ./...
+          go test -race ./...
           go vet ./...
       - name: Build native binary
         env:

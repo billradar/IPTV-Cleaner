@@ -15,7 +15,7 @@ Both architectures are first-class targets for native binaries, Docker images an
 
 ## Development status
 
-Initial development. No production-ready service or verified best-stream output yet.
+Development MVP: remote M3U aggregation, conservative channel matching, bounded media sample probes, and scheduled authenticated best.m3u publication. See [service usage and limitations](docs/service-mvp.md). Production readiness and native CI verification are pending.
 
 Planned stages: M3U parsing/aggregation; stream health probes; channel identity and ranking; atomic scheduled publication; XMLTV/EPG; web administration; multi-architecture packaging and release automation.
 

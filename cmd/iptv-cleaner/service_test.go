@@ -1,6 +1,8 @@
 package main
 
 import (
+ "context"
+ "os/exec"
  "net/http"
  "net/http/httptest"
  "net/netip"
@@ -35,4 +37,13 @@ func TestAtomicAndAuth(t *testing.T){
   if auth==""&&w.Code!=401{t.Fatal(w.Code)}
   if auth!=""&&(w.Code!=200||!strings.Contains(w.Body.String(),a.address)){t.Fatal(w.Code)}
  }
+}
+
+func TestDecodeSynthetic(t *testing.T){
+ for _,name:=range []string{"ffmpeg","ffprobe"}{if _,err:=exec.LookPath(name);err!=nil{if os.Getenv("CI")=="true"{t.Fatal("required media tool missing",name)};t.Skip("media tools unavailable")}}
+ ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
+ b,err:=exec.CommandContext(ctx,"ffmpeg","-v","error","-f","lavfi","-i","color=size=320x240:rate=25:color=blue","-t","1","-c:v","mpeg2video","-threads","1","-f","mpegts","pipe:1").Output()
+ if err!=nil{t.Fatal(err)}
+ pixels,err:=verifySample(ctx,b);if err!=nil||pixels!=320*240{t.Fatalf("decode: %d %v",pixels,err)}
+ if _,err:=verifySample(ctx,[]byte("<html>expired</html>"));err==nil{t.Fatal("non-media accepted")}
 }
