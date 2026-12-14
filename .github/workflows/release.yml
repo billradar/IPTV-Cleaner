@@ -46,16 +46,32 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify exact event commit
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
         env:
           EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
           git cat-file -e "$EXPECTED_SHA^{commit}"
           git checkout --detach "$EXPECTED_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
@@ -100,16 +116,32 @@ jobs:
     needs: gate
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify exact event commit
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
         env:
           EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
           git cat-file -e "$EXPECTED_SHA^{commit}"
           git checkout --detach "$EXPECTED_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
@@ -125,16 +157,32 @@ jobs:
     needs: [native, image]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify exact event commit
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
         env:
           EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
           git cat-file -e "$EXPECTED_SHA^{commit}"
           git checkout --detach "$EXPECTED_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"

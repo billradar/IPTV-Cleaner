@@ -7,3 +7,5 @@ Stable: manually dispatch on main with mode stable-draft and a new semantic vers
 Release readiness requires successful tests on both native runners, deployment smoke review and gofmt cleanup. The service remains an MVP until security and live-source behavior are validated.
 
 Audit update: the current CI workflow only triggers on pushes to main and stack/release-automation (and manual dispatch). Existing lower branches retain their old triggers; this is not retroactive. CI removes binary and OCI temporary files, while release workflows retain verified artifacts for one day. Named-ref checkout is followed by exact event SHA verification, and the binary-only archive no longer includes a Compose file that requires missing source code. Use source.tar.gz for Compose.
+
+Checkout root-cause update: Git transport reported SHA-1/SHA-256 mismatch. CI/release use a format-aware Git initialization and public named-ref fetch, followed by exact SHA verification. The current public repository is required for unauthenticated fetch. Hosted runner tests remain mandatory.
