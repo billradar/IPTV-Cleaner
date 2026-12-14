@@ -211,7 +211,11 @@ func refresh(ctx context.Context,c config,client *http.Client,path string)(int,e
  for j:=range es{select{case jobs<-j:case <-ctx.Done():send=false};if !send{break}}
  close(jobs);wg.Wait()
  if ctx.Err()!=nil{return 0,ctx.Err()}
- best:=selectBest(rs)
+ historyPath:=filepath.Join(c.DataDir,"quality-history.json")
+ history,err:=loadHistory(historyPath);if err!=nil{return 0,err}
+ updateHistory(history,rs,time.Now())
+ if err:=saveHistory(historyPath,history);err!=nil{return 0,err}
+ best:=selectRanked(rs,history)
  if e:=publish(path,best);e!=nil{return 0,e};return len(best),nil
 }
 func subscriptionHandler(path,token string)http.Handler{

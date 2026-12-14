@@ -1,0 +1,3 @@
+# Persistent quality ranking
+
+Each candidate is keyed by SHA-256 of its identity, playback URL and options. A bounded atomic JSON state file persists an exponentially weighted success rate and sample acquisition duration. Current successful decode is mandatory; failed candidates cannot win, and can recover at the next refresh. Score = 60% reliability + 30% capped resolution score + 10% sample duration score. This is a lightweight interim state store, not SQLite or a full time-series database. History older than 30 days is evicted; maximum 40,000 entries. No raw URLs in the history file. The playlist itself can contain credentials and must remain protected. Old output can remain stale on failed refresh; no guarantee of continuous availability.
