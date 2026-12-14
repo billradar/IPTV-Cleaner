@@ -12,7 +12,7 @@ func freshSnapshot(modified, now time.Time, maxAge time.Duration) bool {
 
 // An invalidation marker survives restarts and prevents serving a known failed
 // generation. A fresh publication removes it only after its atomic rename.
-func invalidated(path string, modified time.Time) bool {
+func invalidated(path string) bool {
  _,err:=os.Stat(path+".invalid")
  return !errors.Is(err,os.ErrNotExist)
 }

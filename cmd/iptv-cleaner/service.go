@@ -111,7 +111,7 @@ func fetchEntries(ctx context.Context,client *http.Client,address string)([]entr
   u,e:=url.Parse(s);if e!=nil{return nil,errors.New("invalid playlist URI")}
   if !u.IsAbs(){lines[i]=base.ResolveReference(u).String()}
  }
- es,e:=parse(strings.NewReader(strings.Join(lines,"\n")));if e!=nil{return nil,errors.New("invalid IPTV playlist")}
+ es,e:=parsePlaylist(strings.NewReader(strings.Join(lines,"\n")),true);if e!=nil{return nil,errors.New("invalid IPTV playlist")}
  return es,nil
 }
 func splitInfo(s string)(string,string){
@@ -213,10 +213,12 @@ func publish(path string,es []entry)error{
 }
 func refresh(ctx context.Context,c config,client *http.Client,path string)(int,error){
  var es []entry;seen:=map[string]bool{}
+ failedSources:=0
  for _,source:=range c.Sources{
-  items,e:=fetchEntries(ctx,client,source);if e!=nil{return 0,errors.New("source fetch failed; previous snapshot retained")}
+  items,e:=fetchEntries(ctx,client,source);if e!=nil{failedSources++;continue}
   for _,x:=range items{k:=candidateKey(x);if !seen[k]{seen[k]=true;es=append(es,x);if len(es)>20000{return 0,errors.New("candidate limit exceeded")}}}
  }
+ if failedSources==len(c.Sources){return 0,errors.New("all sources unavailable; previous snapshot retained until expiry")}
  rs:=make([]result,len(es))
  jobs:=make(chan int);var wg sync.WaitGroup
  for i:=0;i<c.Workers;i++{wg.Add(1);go func(){defer wg.Done();for j:=range jobs{q,e:=probe(ctx,client,es[j]);rs[j]=result{es[j],q,e==nil}}}()}
@@ -229,10 +231,15 @@ func refresh(ctx context.Context,c config,client *http.Client,path string)(int,e
  updateHistory(history,rs,time.Now())
  if err:=saveSQLiteHistory(ctx,historyPath,history);err!=nil{return 0,err}
  best:=selectRanked(rs,history)
- if len(best)==0 {if e:=invalidateSnapshot(path);e!=nil{return 0,e};return 0,errors.New("no verified channels; old snapshot invalidated")}
+ if len(best)==0 {
+  if failedSources>0{return 0,errors.New("incomplete source refresh with no verified channels; prior snapshot expires normally")}
+  if e:=invalidateSnapshot(path);e!=nil{return 0,e};return 0,errors.New("no verified channels; old snapshot invalidated")
+ }
  if e:=publish(path,best);e!=nil{return 0,e}
  if e:=os.Remove(path+".invalid");e!=nil&&!errors.Is(e,os.ErrNotExist){return 0,e}
- if len(c.EPGSources)>0 {if err:=refreshEPG(ctx,client,c.EPGSources,best,filepath.Join(c.DataDir,"epg.xml"));err!=nil{log.Print("EPG refresh failed; prior EPG retained")}}
+ epgFailed:=false
+ if len(c.EPGSources)>0 {if err:=refreshEPG(ctx,client,c.EPGSources,best,filepath.Join(c.DataDir,"epg.xml"));err!=nil{epgFailed=true;log.Print("EPG refresh failed; prior EPG withheld when out of sync")}}
+ if failedSources>0||epgFailed{return len(best),errDegradedRefresh}
  return len(best),nil
 }
 func subscriptionHandler(path,token string)http.Handler{return freshSubscriptionHandler(path,token,6*time.Hour)}
@@ -243,7 +250,7 @@ func freshSubscriptionHandler(path,token string,maxAge time.Duration)http.Handle
   f,e:=os.Open(path);if e!=nil{http.Error(w,"no snapshot",503);return};defer f.Close()
   stat,e:=f.Stat();if e!=nil{http.Error(w,"snapshot unavailable",503);return}
   if !freshSnapshot(stat.ModTime(),time.Now(),maxAge){http.Error(w,"snapshot expired",503);return}
-  if invalidated(path,stat.ModTime()){http.Error(w,"snapshot invalidated",503);return}
+  if invalidated(path){http.Error(w,"snapshot invalidated",503);return}
   w.Header().Set("Content-Type","audio/x-mpegurl")
   w.Header().Set("Cache-Control","private, no-store")
   w.Header().Set("X-Playlist-Generated",stat.ModTime().UTC().Format(time.RFC3339))
@@ -253,12 +260,12 @@ func freshSubscriptionHandler(path,token string,maxAge time.Duration)http.Handle
   if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")),[]byte("Bearer "+token))!=1{http.Error(w,"unauthorized",401);return}
   f,e:=os.Open(filepath.Join(filepath.Dir(path),"epg.xml"));if e!=nil{http.Error(w,"no EPG snapshot",503);return};defer f.Close()
   stat,e:=f.Stat();if e!=nil{http.Error(w,"snapshot unavailable",503);return}
-  playlist,e:=os.Stat(path);if e!=nil||invalidated(path,playlist.ModTime())||!freshSnapshot(playlist.ModTime(),time.Now(),maxAge)||stat.ModTime().Before(playlist.ModTime())||!freshSnapshot(stat.ModTime(),time.Now(),maxAge){http.Error(w,"EPG expired or out of sync",503);return}
+  playlist,e:=os.Stat(path);if e!=nil||invalidated(path)||!freshSnapshot(playlist.ModTime(),time.Now(),maxAge)||stat.ModTime().Before(playlist.ModTime())||!freshSnapshot(stat.ModTime(),time.Now(),maxAge){http.Error(w,"EPG expired or out of sync",503);return}
   w.Header().Set("Content-Type","application/xml")
   w.Header().Set("Cache-Control","private, no-store")
   http.ServeContent(w,r,"epg.xml",stat.ModTime(),f)
  })
- mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){if stat,e:=os.Stat(path);e!=nil||!freshSnapshot(stat.ModTime(),time.Now(),maxAge)||invalidated(path,stat.ModTime()){http.Error(w,"no fresh snapshot",503);return};w.Write([]byte("fresh snapshot available\n"))})
+ mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){if stat,e:=os.Stat(path);e!=nil||!freshSnapshot(stat.ModTime(),time.Now(),maxAge)||invalidated(path){http.Error(w,"no fresh snapshot",503);return};w.Write([]byte("fresh snapshot available\n"))})
  return mux
 }
 func serve(path string)error{
@@ -273,7 +280,7 @@ func serve(path string)error{
   admin.begin()
   cycle,stop:=context.WithTimeout(ctx,time.Duration(c.RefreshTimeoutSeconds)*time.Second);n,e:=refresh(cycle,c,client,target);stop()
   admin.finish(n,e)
-  if e!=nil{log.Print("refresh failed; previous snapshot retained")}else{log.Printf("published %d channels",n)}
+  if errors.Is(e,errDegradedRefresh){log.Printf("published %d channels with unavailable upstream sources or EPG",n)}else if e!=nil{log.Print("refresh failed; previous snapshot retained or invalidated")}else{log.Printf("published %d channels",n)}
   select{case <-ctx.Done():return;case <-admin.trigger:case <-time.After(time.Duration(c.IntervalSeconds)*time.Second):}
  }}()
  server:=&http.Server{Addr:c.Listen,Handler:admin.handler(freshSubscriptionHandler(target,token,time.Duration(c.MaxSnapshotAgeSeconds)*time.Second),token),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}

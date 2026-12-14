@@ -11,7 +11,9 @@ import (
 
 type entry struct { info, address string; options []string }
 
-func parse(r io.Reader) ([]entry, error) {
+func parse(r io.Reader) ([]entry, error) { return parsePlaylist(r,false) }
+
+func parsePlaylist(r io.Reader, skipUnsupported bool) ([]entry, error) {
  s := bufio.NewScanner(r)
  s.Buffer(make([]byte, 64*1024), 1024*1024)
  var entries []entry
@@ -37,7 +39,10 @@ func parse(r io.Reader) ([]entry, error) {
   }
   if pending == nil { return nil, fmt.Errorf("stream URL without EXTINF") }
   u, err := url.Parse(line)
-  if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") { return nil, fmt.Errorf("only absolute HTTP(S) streams are supported in this prototype") }
+  if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+   if skipUnsupported {pending=nil;continue}
+   return nil, fmt.Errorf("only absolute HTTP(S) streams are supported in this prototype")
+  }
   pending.address = line
   entries = append(entries,*pending)
   pending = nil
