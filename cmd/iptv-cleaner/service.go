@@ -33,14 +33,16 @@ type config struct {
  DataDir string `json:"data_dir"`
  IntervalSeconds int `json:"interval_seconds"`
  Workers int `json:"workers"`
+ MaxSnapshotAgeSeconds int `json:"max_snapshot_age_seconds"`
+ RefreshTimeoutSeconds int `json:"refresh_timeout_seconds"`
 }
 func loadConfig(path string) (config,error) {
- c:=config{Listen:"127.0.0.1:8080",DataDir:"./data",IntervalSeconds:3600,Workers:4}
+ c:=config{Listen:"127.0.0.1:8080",DataDir:"./data",IntervalSeconds:3600,Workers:4,MaxSnapshotAgeSeconds:21600,RefreshTimeoutSeconds:7200}
  f,err:=os.Open(path); if err!=nil{return c,err}; defer f.Close()
  b,err:=io.ReadAll(io.LimitReader(f,65537)); if err!=nil||len(b)>65536{return c,errors.New("invalid config size")}
  d:=json.NewDecoder(bytes.NewReader(b)); d.DisallowUnknownFields()
  if d.Decode(&c)!=nil || d.Decode(new(any))!=io.EOF {return c,errors.New("invalid configuration")}
- if len(c.Sources)==0||len(c.Sources)>32||c.Workers<1||c.Workers>16||c.IntervalSeconds<60||c.IntervalSeconds>86400||c.DataDir=="" {return c,errors.New("configuration values outside supported limits")}
+ if len(c.Sources)==0||len(c.Sources)>32||c.Workers<1||c.Workers>16||c.IntervalSeconds<60||c.IntervalSeconds>86400||c.DataDir==""||c.MaxSnapshotAgeSeconds<60||c.MaxSnapshotAgeSeconds>604800||c.RefreshTimeoutSeconds<60||c.RefreshTimeoutSeconds>86400 {return c,errors.New("configuration values outside supported limits")}
  if len(c.EPGSources)>8{return c,errors.New("too many EPG sources")}
  for _,s:=range append(append([]string{},c.Sources...),c.EPGSources...) {if _,err:=safeURL(s);err!=nil{return c,errors.New("invalid source URL")}}
  return c,nil
@@ -48,7 +50,7 @@ func loadConfig(path string) (config,error) {
 
 var blocked=[]netip.Prefix{
  netip.MustParsePrefix("0.0.0.0/8"),netip.MustParsePrefix("100.64.0.0/10"),
- netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.2.0/24"),
+ netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.0.170/31"),netip.MustParsePrefix("192.0.2.0/24"),netip.MustParsePrefix("192.88.99.0/24"),
  netip.MustParsePrefix("198.18.0.0/15"),netip.MustParsePrefix("198.51.100.0/24"),
  netip.MustParsePrefix("203.0.113.0/24"),netip.MustParsePrefix("240.0.0.0/4"),
  netip.MustParsePrefix("2001::/23"),netip.MustParsePrefix("2001:db8::/32"),
@@ -64,6 +66,8 @@ func allowedIP(ip netip.Addr) bool {
 func safeURL(s string)(*url.URL,error){
  u,e:=url.Parse(s)
  if e!=nil||u.Hostname()==""||u.User!=nil||u.Fragment!=""||(u.Scheme!="http"&&u.Scheme!="https"){return nil,errors.New("unsupported URL")}
+ if u.Hostname()=="localhost"||strings.HasSuffix(strings.ToLower(u.Hostname()),".localhost"){return nil,errors.New("local hostname blocked")}
+ if ip,e:=netip.ParseAddr(u.Hostname());e==nil&&!allowedIP(ip){return nil,errors.New("non-public address blocked")}
  if p:=u.Port();p!=""&&p!="80"&&p!="443"&&p!="8080"&&p!="8443"{return nil,errors.New("unsupported port")}
  return u,nil
 }
@@ -90,7 +94,10 @@ func download(ctx context.Context,client *http.Client,address string,limit int,t
  r.Header.Set("User-Agent","IPTV-Cleaner/0.1")
  resp,e:=client.Do(r);if e!=nil{return nil,nil,errors.New("fetch failed")};defer resp.Body.Close()
  if resp.StatusCode!=200{return nil,nil,fmt.Errorf("HTTP status %d",resp.StatusCode)}
- b,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit)+1));if e!=nil{return nil,nil,errors.New("read failed")}
+ b,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit)+1));if e!=nil{
+  // Continuous transport streams may never close; retain a bounded partial sample only for probe requests.
+  if !truncate||len(b)<188*20||ctx.Err()!=nil||!isTransportSample(b){return nil,nil,errors.New("read failed")}
+ }
  if len(b)>limit{if !truncate{return nil,nil,errors.New("response too large")};b=b[:limit]}
  return b,resp.Request.URL,nil
 }
@@ -104,7 +111,7 @@ func fetchEntries(ctx context.Context,client *http.Client,address string)([]entr
   u,e:=url.Parse(s);if e!=nil{return nil,errors.New("invalid playlist URI")}
   if !u.IsAbs(){lines[i]=base.ResolveReference(u).String()}
  }
- es,e:=parse(strings.NewReader(strings.Join(lines,"\n")));if e!=nil{return nil,errors.New("invalid IPTV playlist")}
+ es,e:=parsePlaylist(strings.NewReader(strings.Join(lines,"\n")),true);if e!=nil{return nil,errors.New("invalid IPTV playlist")}
  return es,nil
 }
 func splitInfo(s string)(string,string){
@@ -139,39 +146,43 @@ func mediaSample(ctx context.Context,client *http.Client,address string,depth in
  b,base,e:=download(ctx,client,address,maxSample,true);if e!=nil{return nil,e}
  if !bytes.HasPrefix(bytes.TrimSpace(b),[]byte("#EXTM3U")){return b,nil}
  if len(b)>256<<10{return nil,errors.New("HLS manifest too large")}
- var last,variant string
+ var last string
+ var variants []variantCandidate
+ var pendingBandwidth int64
+ pendingVariant:=false
  isMaster:=false
  for _,l:=range strings.Split(string(b),"\n"){
   l=strings.TrimSpace(l)
   if strings.HasPrefix(l,"#EXT-X-ENDLIST")||strings.HasPrefix(l,"#EXT-X-BYTERANGE")||strings.HasPrefix(l,"#EXT-X-MAP")||strings.HasPrefix(l,"#EXT-X-KEY")||strings.HasPrefix(l,"#EXT-X-SESSION-KEY"){return nil,errors.New("unsupported or ended HLS")}
-  if strings.HasPrefix(l,"#EXT-X-STREAM-INF:"){isMaster=true}
-  if l!=""&&!strings.HasPrefix(l,"#"){last=l;if isMaster&&variant==""{variant=l}}
+  if strings.HasPrefix(l,"#EXT-X-STREAM-INF:"){isMaster=true;pendingVariant=true;pendingBandwidth=hlsBandwidth(l);continue}
+  if l!=""&&!strings.HasPrefix(l,"#"){last=l;if pendingVariant{variants=append(variants,variantCandidate{l,pendingBandwidth});pendingVariant=false}}
  }
- if isMaster{last=variant}
+ if isMaster{
+  sort.SliceStable(variants,func(i,j int)bool{return variants[i].bandwidth>variants[j].bandwidth})
+  for i,v:=range variants{if i>=3{break};if sample,err:=resolveMedia(ctx,client,base,v.uri,depth);err==nil&&isTransportSample(sample){return sample,nil}}
+  return nil,errors.New("no supported HLS variant")
+ }
  if last==""{return nil,errors.New("empty HLS")}
- u,e:=url.Parse(last);if e!=nil{return nil,errors.New("invalid HLS URI")}
- target:=base.ResolveReference(u)
- if base.Scheme=="https"&&target.Scheme!="https"{return nil,errors.New("TLS downgrade blocked")}
- return mediaSample(ctx,client,target.String(),depth+1)
+ return resolveMedia(ctx,client,base,last,depth)
 }
 type quality struct{ pixels int; latency time.Duration }
 func verifySample(ctx context.Context,b []byte)(int,error){
  // Force MPEG-TS demuxing and pipe-only I/O. Never give FFmpeg remote URLs.
- probe:=exec.CommandContext(ctx,"ffprobe","-v","error","-protocol_whitelist","pipe","-f","mpegts","-probesize","2097152","-analyzeduration","3000000","-select_streams","v:0","-show_entries","stream=width,height","-of","json","pipe:0")
+ probe:=exec.CommandContext(ctx,"ffprobe","-v","error","-protocol_whitelist","pipe","-f","mpegts","-max_alloc","67108864","-probesize","2097152","-analyzeduration","3000000","-select_streams","v:0","-show_entries","stream=width,height","-of","json","pipe:0")
  probe.Stdin=bytes.NewReader(b)
  raw,e:=probe.Output();if e!=nil{return 0,errors.New("media metadata unavailable")}
  var meta struct{Streams []struct{Width,Height int}}
  if json.Unmarshal(raw,&meta)!=nil||len(meta.Streams)==0{return 0,errors.New("video unavailable")}
  v:=meta.Streams[0];if v.Width<1||v.Height<1||v.Width>8192||v.Height>8192{return 0,errors.New("unsupported dimensions")}
- cmd:=exec.CommandContext(ctx,"ffmpeg","-nostdin","-v","error","-protocol_whitelist","pipe","-f","mpegts","-threads","1","-i","pipe:0","-map","0:v:0","-frames:v","1","-threads","1","-progress","pipe:1","-f","null","-")
+ cmd:=exec.CommandContext(ctx,"ffmpeg","-nostdin","-v","error","-protocol_whitelist","pipe","-f","mpegts","-threads","1","-max_alloc","67108864","-i","pipe:0","-map","0:v:0","-frames:v","2","-threads","1","-progress","pipe:1","-f","null","-")
  cmd.Stdin=bytes.NewReader(b)
  out,e:=cmd.Output();if e!=nil{return 0,errors.New("decode failed")}
- for _,line:=range strings.Split(string(out),"\n"){if strings.HasPrefix(line,"frame="){n,_:=strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line,"frame=")));if n>0{return v.Width*v.Height,nil}}}
- return 0,errors.New("no decoded frame")
+ for _,line:=range strings.Split(string(out),"\n"){if strings.HasPrefix(line,"frame="){n,_:=strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line,"frame=")));if n>=2{return v.Width*v.Height,nil}}}
+ return 0,errors.New("fewer than two decoded frames")
 }
 func probe(ctx context.Context,client *http.Client,e entry)(quality,error){
  if len(e.options)>0{return quality{},errors.New("playback options not supported by service probes")}
- ctx,cancel:=context.WithTimeout(ctx,35*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(ctx,60*time.Second);defer cancel()
  start:=time.Now()
  b,err:=mediaSample(ctx,client,e.address,0);if err!=nil{return quality{},err}
  latency:=time.Since(start)
@@ -202,32 +213,44 @@ func publish(path string,es []entry)error{
 }
 func refresh(ctx context.Context,c config,client *http.Client,path string)(int,error){
  var es []entry;seen:=map[string]bool{}
+ failedSources:=0
  for _,source:=range c.Sources{
-  items,e:=fetchEntries(ctx,client,source);if e!=nil{return 0,errors.New("source fetch failed; previous snapshot retained")}
+  items,e:=fetchEntries(ctx,client,source);if e!=nil{failedSources++;continue}
   for _,x:=range items{k:=candidateKey(x);if !seen[k]{seen[k]=true;es=append(es,x);if len(es)>20000{return 0,errors.New("candidate limit exceeded")}}}
  }
+ if failedSources==len(c.Sources){return 0,errors.New("all sources unavailable; previous snapshot retained until expiry")}
  rs:=make([]result,len(es))
  jobs:=make(chan int);var wg sync.WaitGroup
  for i:=0;i<c.Workers;i++{wg.Add(1);go func(){defer wg.Done();for j:=range jobs{q,e:=probe(ctx,client,es[j]);rs[j]=result{es[j],q,e==nil}}}()}
  send:=true
  for j:=range es{select{case jobs<-j:case <-ctx.Done():send=false};if !send{break}}
  close(jobs);wg.Wait()
- if ctx.Err()!=nil{return 0,ctx.Err()}
+ if ctx.Err()!=nil{return 0,errors.New("refresh deadline exceeded; reduce candidate count or increase refresh timeout")}
  historyPath:=filepath.Join(c.DataDir,"quality-history.sqlite3")
  history,err:=loadSQLiteHistory(ctx,historyPath,filepath.Join(c.DataDir,"quality-history.json"));if err!=nil{return 0,err}
  updateHistory(history,rs,time.Now())
  if err:=saveSQLiteHistory(ctx,historyPath,history);err!=nil{return 0,err}
  best:=selectRanked(rs,history)
+ if len(best)==0 {
+  if failedSources>0{return 0,errors.New("incomplete source refresh with no verified channels; prior snapshot expires normally")}
+  if e:=invalidateSnapshot(path);e!=nil{return 0,e};return 0,errors.New("no verified channels; old snapshot invalidated")
+ }
  if e:=publish(path,best);e!=nil{return 0,e}
- if len(c.EPGSources)>0 {if err:=refreshEPG(ctx,client,c.EPGSources,best,filepath.Join(c.DataDir,"epg.xml"));err!=nil{log.Print("EPG refresh failed; prior EPG retained")}}
+ if e:=os.Remove(path+".invalid");e!=nil&&!errors.Is(e,os.ErrNotExist){return 0,e}
+ epgFailed:=false
+ if len(c.EPGSources)>0 {if err:=refreshEPG(ctx,client,c.EPGSources,best,filepath.Join(c.DataDir,"epg.xml"));err!=nil{epgFailed=true;log.Print("EPG refresh failed; prior EPG withheld when out of sync")}}
+ if failedSources>0||epgFailed{return len(best),errDegradedRefresh}
  return len(best),nil
 }
-func subscriptionHandler(path,token string)http.Handler{
+func subscriptionHandler(path,token string)http.Handler{return freshSubscriptionHandler(path,token,6*time.Hour)}
+func freshSubscriptionHandler(path,token string,maxAge time.Duration)http.Handler{
  mux:=http.NewServeMux()
  mux.HandleFunc("GET /best.m3u",func(w http.ResponseWriter,r *http.Request){
   if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")),[]byte("Bearer "+token))!=1{http.Error(w,"unauthorized",401);return}
   f,e:=os.Open(path);if e!=nil{http.Error(w,"no snapshot",503);return};defer f.Close()
   stat,e:=f.Stat();if e!=nil{http.Error(w,"snapshot unavailable",503);return}
+  if !freshSnapshot(stat.ModTime(),time.Now(),maxAge){http.Error(w,"snapshot expired",503);return}
+  if invalidated(path){http.Error(w,"snapshot invalidated",503);return}
   w.Header().Set("Content-Type","audio/x-mpegurl")
   w.Header().Set("Cache-Control","private, no-store")
   w.Header().Set("X-Playlist-Generated",stat.ModTime().UTC().Format(time.RFC3339))
@@ -237,11 +260,12 @@ func subscriptionHandler(path,token string)http.Handler{
   if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")),[]byte("Bearer "+token))!=1{http.Error(w,"unauthorized",401);return}
   f,e:=os.Open(filepath.Join(filepath.Dir(path),"epg.xml"));if e!=nil{http.Error(w,"no EPG snapshot",503);return};defer f.Close()
   stat,e:=f.Stat();if e!=nil{http.Error(w,"snapshot unavailable",503);return}
+  playlist,e:=os.Stat(path);if e!=nil||invalidated(path)||!freshSnapshot(playlist.ModTime(),time.Now(),maxAge)||stat.ModTime().Before(playlist.ModTime())||!freshSnapshot(stat.ModTime(),time.Now(),maxAge){http.Error(w,"EPG expired or out of sync",503);return}
   w.Header().Set("Content-Type","application/xml")
   w.Header().Set("Cache-Control","private, no-store")
   http.ServeContent(w,r,"epg.xml",stat.ModTime(),f)
  })
- mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){if _,e:=os.Stat(path);e!=nil{http.Error(w,"no snapshot",503);return};w.Write([]byte("snapshot available\n"))})
+ mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){if stat,e:=os.Stat(path);e!=nil||!freshSnapshot(stat.ModTime(),time.Now(),maxAge)||invalidated(path){http.Error(w,"no fresh snapshot",503);return};w.Write([]byte("fresh snapshot available\n"))})
  return mux
 }
 func serve(path string)error{
@@ -254,11 +278,11 @@ func serve(path string)error{
  admin:=newAdmin(c)
  go func(){for{
   admin.begin()
-  cycle,stop:=context.WithTimeout(ctx,2*time.Hour);n,e:=refresh(cycle,c,client,target);stop()
+  cycle,stop:=context.WithTimeout(ctx,time.Duration(c.RefreshTimeoutSeconds)*time.Second);n,e:=refresh(cycle,c,client,target);stop()
   admin.finish(n,e)
-  if e!=nil{log.Print("refresh failed; previous snapshot retained")}else{log.Printf("published %d channels",n)}
+  if errors.Is(e,errDegradedRefresh){log.Printf("published %d channels with unavailable upstream sources or EPG",n)}else if e!=nil{log.Print("refresh failed; previous snapshot retained or invalidated")}else{log.Printf("published %d channels",n)}
   select{case <-ctx.Done():return;case <-admin.trigger:case <-time.After(time.Duration(c.IntervalSeconds)*time.Second):}
  }}()
- server:=&http.Server{Addr:c.Listen,Handler:admin.handler(subscriptionHandler(target,token),token),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
+ server:=&http.Server{Addr:c.Listen,Handler:admin.handler(freshSubscriptionHandler(target,token,time.Duration(c.MaxSnapshotAgeSeconds)*time.Second),token),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
  return server.ListenAndServe()
 }

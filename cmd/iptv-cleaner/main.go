@@ -11,7 +11,9 @@ import (
 
 type entry struct { info, address string; options []string }
 
-func parse(r io.Reader) ([]entry, error) {
+func parse(r io.Reader) ([]entry, error) { return parsePlaylist(r,false) }
+
+func parsePlaylist(r io.Reader, skipUnsupported bool) ([]entry, error) {
  s := bufio.NewScanner(r)
  s.Buffer(make([]byte, 64*1024), 1024*1024)
  var entries []entry
@@ -37,7 +39,10 @@ func parse(r io.Reader) ([]entry, error) {
   }
   if pending == nil { return nil, fmt.Errorf("stream URL without EXTINF") }
   u, err := url.Parse(line)
-  if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") { return nil, fmt.Errorf("only absolute HTTP(S) streams are supported in this prototype") }
+  if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+   if skipUnsupported {pending=nil;continue}
+   return nil, fmt.Errorf("only absolute HTTP(S) streams are supported in this prototype")
+  }
   pending.address = line
   entries = append(entries,*pending)
   pending = nil
@@ -84,7 +89,7 @@ func run(args []string, out io.Writer) error {
 func main() {
  if len(os.Args)>1 && os.Args[1]=="serve" {
   if len(os.Args)!=3 { fmt.Fprintln(os.Stderr,"usage: iptv-cleaner serve CONFIG.json"); os.Exit(1) }
-  if err:=serve(os.Args[2]); err!=nil {fmt.Fprintln(os.Stderr,"service startup failed");os.Exit(1)}
+  if err:=serve(os.Args[2]); err!=nil {fmt.Fprintln(os.Stderr,"service startup failed; check config, dependencies and listener");os.Exit(1)}
   return
  }
  if err := run(os.Args[1:],os.Stdout); err != nil {

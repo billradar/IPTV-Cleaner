@@ -24,4 +24,4 @@ Multiple user-authorized M3U URLs or uploaded lists → normalize → deduplicat
 - M3: scheduled publication, HTTP subscription endpoints, EPG mapping.
 - M4: admin UI, native deployment, multiarch images and release gates.
 
-The current CLI only merges local extended M3U HTTP(S) entries and removes exact duplicates. It does not test streams, select a best candidate, fetch subscriptions or run an HTTP server.
+The local CLI merges extended M3U inputs. The serve mode implements remote fetch, bounded MPEG-TS probes, ranking, SQLite aggregate history, authenticated M3U/EPG and a basic admin dashboard. The remaining pipeline items above are design goals, not all implemented.

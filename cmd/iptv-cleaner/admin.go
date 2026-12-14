@@ -3,6 +3,7 @@ package main
 import (
  "crypto/subtle"
  "encoding/json"
+ "errors"
  "net/http"
  "sync"
  "time"
@@ -41,8 +42,8 @@ func(a *adminState) begin(){a.mu.Lock();defer a.mu.Unlock();a.status.Running=tru
 func(a *adminState) finish(n int,e error){
  a.mu.Lock();defer a.mu.Unlock()
  a.status.Running=false;a.status.LastFinished=time.Now().UTC()
- if e!=nil{a.status.Result="failed; previous snapshot may be stale";return}
- a.status.Result="success";a.status.Channels=n;a.status.LastSuccess=a.status.LastFinished
+ if e!=nil&&!errors.Is(e,errDegradedRefresh){a.status.Result="failed; previous snapshot may be stale or invalidated";return}
+ a.status.Result="success";if errors.Is(e,errDegradedRefresh){a.status.Result="degraded; published verified channels only"};a.status.Channels=n;a.status.LastSuccess=a.status.LastFinished
 }
 func(a *adminState) snapshot()adminStatus{
  a.mu.Lock();defer a.mu.Unlock();s:=a.status;s.Pending=len(a.trigger)>0;return s

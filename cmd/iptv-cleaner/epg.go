@@ -68,9 +68,13 @@ func mergeGuides(gs []guide,es []entry,now time.Time)guide{
 }
 func refreshEPG(ctx context.Context,client *http.Client,sources []string,es []entry,path string)error{
  var guides []guide
+ var total int
  for _,source:=range sources{
   b,_,e:=download(ctx,client,source,maxEPG,false);if e!=nil{return e}
-  g,e:=readGuide(b);if e!=nil{return e};guides=append(guides,g)
+  g,e:=readGuide(b);if e!=nil{return e}
+  total+=len(g.Channels)+len(g.Programmes);if total>100000{return errors.New("EPG aggregate entry limit exceeded")}
+  // Reduce retained input immediately; keep programme/channel matches only.
+  guides=append(guides,mergeGuides([]guide{g},es,time.Now()))
  }
  g:=mergeGuides(guides,es,time.Now())
  if len(g.Programmes)==0{return errors.New("no matching programmes")}
