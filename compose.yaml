@@ -1,0 +1,21 @@
+services:
+  iptv-cleaner:
+    build: .
+    image: iptv-cleaner:local
+    command: ["serve", "/config/config.json"]
+    env_file: .env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config.json:/config/config.json:ro
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: 2
+    restart: unless-stopped
