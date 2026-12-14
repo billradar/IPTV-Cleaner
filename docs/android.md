@@ -10,14 +10,35 @@ same phone can reach loopback: keep the token private.
 
 ## Installation and updates
 
-Use a release whose manifest includes your architecture. Inspect install.sh
-from that exact release and check its SHA-256 against checksums.sha256 before
-running it. The manifest protects integrity, not authenticity of the publisher.
-Run inside Termux (bash, coreutils, curl, awk and apt available):
+On classic Termux (F-Droid or GitHub, non-root, Android API 28+), install
+curl first with `pkg install curl` if needed. In [GitHub Releases], check
+that your chosen public release lists a Termux DEB for your ABI. Once the
+installer below is on `main` and a qualified stable package is published,
+review [install.sh] and paste this in Termux:
 
-    bash install.sh latest
-    # Alternatively: bash install.sh nightly-RUN_ID or bash install.sh vX.Y.Z
-    # Or, after verifying the exact DEB: apt install ./iptv-cleaner-termux_VERSION_aarch64.deb
+```sh
+curl -qfL --proto '=https' --proto-redir '=https' \
+  -o "$HOME/iptv-cleaner-install.sh" \
+  https://raw.githubusercontent.com/billradar/IPTV-Cleaner/main/install.sh \
+  && bash "$HOME/iptv-cleaner-install.sh" --yes
+```
+
+Omit `--yes` to keep the normal apt confirmation. The default is `latest`
+(stable). To target a particular published stable or Nightly, pass its
+exact tag, for example `bash "$HOME/iptv-cleaner-install.sh" --yes v1.2.3`
+or use `nightly-RUN_ID` in place of `v1.2.3`. Latest does not automatically
+fall back to Nightly. You can also use `install.sh` from the chosen
+qualified release after inspecting it and checking its checksum.
+
+The installer verifies the selected package against that release's SHA-256
+manifest and checks its package name, ABI and version before running apt.
+The manifest detects corruption; it is not an independent signature. No
+system-wide upgrade, package removal, automatic downgrade or service
+enablement is requested. If no qualified asset is published, it stops
+without installing anything: do not substitute a Linux package.
+
+[GitHub Releases]: https://github.com/billradar/IPTV-Cleaner/releases
+[install.sh]: https://github.com/billradar/IPTV-Cleaner/blob/main/install.sh
 
 The package name is iptv-cleaner-termux; never install a Debian Linux DEB.
 Termux dpkg uses aarch64 / x86_64 literally; Debian's underscore warning on
@@ -29,7 +50,9 @@ ca-certificates, bash, coreutils and termux-services (runit). The same installer
 upgrades without regenerating configuration, keys or data. Moving from a newer
 stable package to a lower-numbered Nightly is not an automatic downgrade.
 
-The default service is **down**. Supply at least one authorized public HTTPS
+### Configure and start after installation
+
+The default service is **down** on a fresh install. Supply at least one authorized public HTTPS
 source in $PREFIX/etc/iptv-cleaner/config.json. The private environment file
 in that directory contains a random IPTV_TOKEN. Do not copy it into shell
 arguments, logs or public issues. No user config or token ships in the DEB.
@@ -76,3 +99,9 @@ Set ANDROID_NDK_HOME, then run bash packaging/android/build.sh arm64 (or
 amd64) from a clean commit. CGO is intentional: Android amd64 needs external
 linking, and both ABIs use Bionic DNS. Native ELF inspection is not a device test.
 See packaging/termux/build.sh for the separate package builder.
+
+Target the classic Termux application from F-Droid or the upstream GitHub
+release. The Play edition and builds subject to restrictions on executing
+files in the app directory have not been qualified. Go launches FFmpeg,
+FFprobe and SQLite directly; do not rely on shell wrappers to bypass an
+Android execution denial. See the [release lab requirements](release.md).

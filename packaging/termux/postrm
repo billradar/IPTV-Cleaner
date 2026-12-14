@@ -1,0 +1,14 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Only unlink our own entry once removal has committed. An aborted removal
+# keeps the marker, the link and the original autostart preference intact.
+set -eu
+p=/data/data/com.termux/files/usr
+export PREFIX="$p" PATH="$p/bin:/system/bin"
+case "$1" in
+  remove|purge)
+    svc="$p/libexec/iptv-cleaner/service"
+    link="$p/var/service/iptv-cleaner"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$svc" ]; then
+      rm -f -- "$link" "$svc/.restart-after-upgrade"
+    fi ;;
+esac

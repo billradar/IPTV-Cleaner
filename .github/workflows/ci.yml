@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, stack/package-release]
+    branches: [main, stack/android-release]
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -57,7 +57,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg sqlite3
       - name: Test and vet
         run: |
-          gofmt -l ./cmd
+          test -z "$(gofmt -l cmd/iptv-cleaner/{platform,platform_test,service,sqlite}.go packaging/android/verify)"
           go test -race ./...
           go vet ./...
       - name: Build native binary
@@ -80,6 +80,9 @@ jobs:
         run: |
           for script in install.sh packaging/build.sh packaging/test-packages.sh packaging/test-systemd.sh; do bash -n "$script"; done
           for script in packaging/*inst.sh packaging/*prerm.sh packaging/postremove.sh packaging/init-config.sh; do sh -n "$script"; done
+          bash packaging/termux/test-contract.sh
+          python3 packaging/android/test-manifest.py
+          python3 -B packaging/android/test-receipt.py
           if bash install.sh invalid-tag; then exit 1; fi
       - name: Build and test native DEB/RPM lifecycle
         env:
@@ -93,7 +96,81 @@ jobs:
       - name: Remove temporary build output
         if: always()
         run: rm -rf dist package-test /tmp/test.m3u /tmp/out.m3u
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Build native Android PIE and verify embedded source
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME:?}/ndk/29.0.14206865"
+          if [[ ! -d "$ANDROID_NDK_HOME" ]]; then sdkmanager "ndk;29.0.14206865"; fi
+          bash packaging/android/build.sh "$ARCH"
+      - name: Termux DEB layout, metadata and negative gates
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          bash packaging/termux/build.sh "$ARCH" 0.0.1 "dist/android-$ARCH/iptv-cleaner" "dist/android-$ARCH"
+          bash packaging/android/negative.sh "$ARCH"
+          echo "Android $ARCH cross-build and Termux package inspected; real Termux lifecycle NOT verified here." >> "$GITHUB_STEP_SUMMARY"
+      - name: Grant the ephemeral host runner access to KVM
+        if: matrix.arch == 'amd64'
+        run: sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - name: API 28 x86_64 Bionic CLI, network, TLS and SSRF smoke (not Termux)
+        if: matrix.arch == 'amd64'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 28
+          arch: x86_64
+          target: default
+          disable-animations: false
+          script: bash packaging/android/emulator.sh
+      - name: Remove transient Android binaries and tests
+        if: always()
+        run: rm -rf -- dist/android-amd64 dist/android-arm64
   image:
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     runs-on: ubuntu-24.04
     steps:
       - name: Fetch and verify exact commit (SHA-1 or SHA-256)

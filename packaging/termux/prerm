@@ -11,7 +11,7 @@ state=$(LC_ALL=C sv status "$svc" 2>&1) || :
 case "$state" in
   run:*|down:*|finish:*)
     case "$1:$state" in
-      upgrade:run:*) : > "$svc/.restart-after-upgrade" ;;
+      upgrade:run:*|remove:run:*|deconfigure:run:*) : > "$svc/.restart-after-upgrade" ;;
     esac
     sv -w 15 stop "$svc" ;;
   *': runsv not running'|*': supervise not running') ;;
@@ -19,6 +19,3 @@ case "$state" in
     [ ! -e "$svc/supervise/ok" ] && [ ! -L "$svc/supervise/ok" ] || exit 1 ;;
   *) echo 'Unable to verify service state; stop it before retrying' >&2; exit 1 ;;
 esac
-if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
-  rm -f -- "$link" "$svc/.restart-after-upgrade"
-fi

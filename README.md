@@ -22,3 +22,7 @@ See [integration audit](docs/integration-audit.md), [deployment](docs/deployment
 Only add subscriptions and streams you are authorized to access. Never commit private URLs or tokens.
 
 Native installation: see [DEB/RPM packages](docs/packages.md) and [verified installer](docs/install.md). Package validation is required before publishing.
+
+Android API 28+ (native Bionic arm64/amd64) and Termux service installation:
+[one-command installer, setup and limitations](docs/android.md#installation-and-updates). Android assets are not published
+until a real device lab qualifies both architectures.
