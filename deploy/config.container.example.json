@@ -1,0 +1,10 @@
+{
+  "sources": [
+    "https://example.test/channels.m3u"
+  ],
+  "epg_sources": [],
+  "listen": "0.0.0.0:8080",
+  "data_dir": "/data",
+  "interval_seconds": 3600,
+  "workers": 2
+}
