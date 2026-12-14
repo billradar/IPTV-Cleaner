@@ -4,7 +4,8 @@ platform: linux
 version: "${PKG_VERSION}"
 version_schema: none
 release: "1"
-maintainer: "billradar <https://github.com/billradar>"
+maintainer: "billradar <56966687+billradar@users.noreply.github.com>"
+license: "NOASSERTION"
 homepage: https://github.com/billradar/IPTV-Cleaner
 description: Self-hosted IPTV playlist aggregation and validation service.
 section: net
