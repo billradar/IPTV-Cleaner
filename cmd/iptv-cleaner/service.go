@@ -251,11 +251,14 @@ func serve(path string)error{
  if e=os.MkdirAll(c.DataDir,0700);e!=nil{return e}
  target:=filepath.Join(c.DataDir,"best.m3u")
  client:=publicClient();ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+ admin:=newAdmin(c)
  go func(){for{
+  admin.begin()
   cycle,stop:=context.WithTimeout(ctx,2*time.Hour);n,e:=refresh(cycle,c,client,target);stop()
+  admin.finish(n,e)
   if e!=nil{log.Print("refresh failed; previous snapshot retained")}else{log.Printf("published %d channels",n)}
-  select{case <-ctx.Done():return;case <-time.After(time.Duration(c.IntervalSeconds)*time.Second):}
+  select{case <-ctx.Done():return;case <-admin.trigger:case <-time.After(time.Duration(c.IntervalSeconds)*time.Second):}
  }}()
- server:=&http.Server{Addr:c.Listen,Handler:subscriptionHandler(target,token),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
+ server:=&http.Server{Addr:c.Listen,Handler:admin.handler(subscriptionHandler(target,token),token),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
  return server.ListenAndServe()
 }
