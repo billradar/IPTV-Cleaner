@@ -78,7 +78,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Validate installer scripts
         run: |
-          bash -n install.sh packaging/build.sh packaging/test-packages.sh packaging/test-systemd.sh
+          for script in install.sh packaging/build.sh packaging/test-packages.sh packaging/test-systemd.sh; do bash -n "$script"; done
           for script in packaging/*inst.sh packaging/*prerm.sh packaging/postremove.sh packaging/init-config.sh; do sh -n "$script"; done
           if bash install.sh invalid-tag; then exit 1; fi
       - name: Build and test native DEB/RPM lifecycle
