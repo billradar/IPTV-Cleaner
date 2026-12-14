@@ -22,7 +22,7 @@ if [[ -e /system/bin/linker64 || -e /system/bin/getprop || -n "${TERMUX_VERSION:
    { echo "Requires stock non-root Termux (API 28+, matching 64-bit ABI)" >&2; exit 1; }
  export PATH="$p/bin:/system/bin"
  export TMPDIR="${TMPDIR:-$p/tmp}"
- [[ "$TMPDIR" == "$p"/tmp || "$TMPDIR" == "$p"/tmp/* ]] && [[ -d "$TMPDIR" && -w "$TMPDIR" ]] || exit 1
+ [[ "$TMPDIR" == "$p/tmp" && ! -L "$TMPDIR" && -d "$TMPDIR" && -w "$TMPDIR" ]] || exit 1
  format=termux
  pattern="^iptv-cleaner-termux_[0-9]+[.][0-9]+[.][0-9]+_${rpmarch}[.]deb$"
 elif command -v dpkg >/dev/null && command -v apt-get >/dev/null; then

@@ -49,8 +49,8 @@ else
   ln -sT "$svc" "$link"
 fi
 if [ -f "$svc/.restart-after-upgrade" ]; then
-  # A disabled service must remain disabled across an upgrade.
-  if [ ! -e "$svc/down" ] && [ -p "$svc/supervise/ok" ]; then
+  # Restore a running session without changing its autostart marker.
+  if [ -p "$svc/supervise/ok" ]; then
     sv -w 15 start "$svc"
   fi
   rm -f -- "$svc/.restart-after-upgrade"

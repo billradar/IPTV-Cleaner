@@ -5,7 +5,7 @@ exec 2>&1
 export PREFIX=/data/data/com.termux/files/usr
 export PATH="$PREFIX/bin:/system/bin"
 export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
-[[ "$TMPDIR" == "$PREFIX"/tmp || "$TMPDIR" == "$PREFIX"/tmp/* ]] && [[ -d "$TMPDIR" && -w "$TMPDIR" ]] || exit 1
+[[ "$TMPDIR" == "$PREFIX/tmp" && ! -L "$TMPDIR" && -d "$TMPDIR" && -w "$TMPDIR" ]] || exit 1
 export SQLITE_TMPDIR="$TMPDIR"
 export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
 [[ -r "$SSL_CERT_FILE" ]] || exit 1

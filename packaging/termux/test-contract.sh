@@ -20,7 +20,7 @@ EOF
 cat > "$p/bin/sv" <<'EOF'
 #!/bin/sh
 case "$1" in
- status) echo 'down: fixture: 10s' ;;
+ status) echo "${STATE:-down: fixture: 10s}" ;;
  *) echo "$*" >> "$PREFIX/calls" ;;
 esac
 EOF
@@ -43,6 +43,14 @@ db="$p/var/lib/iptv-cleaner/quality-history.sqlite3"
 sqlite3 "$db" 'create table fixture(i);insert into fixture values (42)'
 sha256sum "$etc/config.json" "$etc/environment" "$db" > "$root/hashes"
 bash "$root/run"
+if TMPDIR="$p/tmp/../tmp" bash "$root/run"; then exit 1; fi
+if STATE='warning: fixture: unable to open supervise/ok: Permission denied' sh "$root/prerm" upgrade; then exit 1; fi
+mkdir -p "$svc/supervise"
+mkfifo "$svc/supervise/ok"
+STATE='run: fixture: 15s' sh "$root/prerm" upgrade
+sh "$root/postinst" configure 0.0.0
+[[ -e "$svc/down" ]]
+grep -Fq -- '-w 15 start' "$p/calls"
 rm -- "$svc/down"
 sh "$root/prerm" upgrade
 sh "$root/postinst" configure 0.0.0
