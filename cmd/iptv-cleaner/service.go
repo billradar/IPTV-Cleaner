@@ -28,6 +28,7 @@ const maxSample = 2 << 20
 
 type config struct {
  Sources []string `json:"sources"`
+ EPGSources []string `json:"epg_sources"`
  Listen string `json:"listen"`
  DataDir string `json:"data_dir"`
  IntervalSeconds int `json:"interval_seconds"`
@@ -40,7 +41,8 @@ func loadConfig(path string) (config,error) {
  d:=json.NewDecoder(bytes.NewReader(b)); d.DisallowUnknownFields()
  if d.Decode(&c)!=nil || d.Decode(new(any))!=io.EOF {return c,errors.New("invalid configuration")}
  if len(c.Sources)==0||len(c.Sources)>32||c.Workers<1||c.Workers>16||c.IntervalSeconds<60||c.IntervalSeconds>86400||c.DataDir=="" {return c,errors.New("configuration values outside supported limits")}
- for _,s:=range c.Sources {if _,err:=safeURL(s);err!=nil{return c,errors.New("invalid source URL")}}
+ if len(c.EPGSources)>8{return c,errors.New("too many EPG sources")}
+ for _,s:=range append(append([]string{},c.Sources...),c.EPGSources...) {if _,err:=safeURL(s);err!=nil{return c,errors.New("invalid source URL")}}
  return c,nil
 }
 
@@ -216,7 +218,9 @@ func refresh(ctx context.Context,c config,client *http.Client,path string)(int,e
  updateHistory(history,rs,time.Now())
  if err:=saveHistory(historyPath,history);err!=nil{return 0,err}
  best:=selectRanked(rs,history)
- if e:=publish(path,best);e!=nil{return 0,e};return len(best),nil
+ if e:=publish(path,best);e!=nil{return 0,e}
+ if len(c.EPGSources)>0 {if err:=refreshEPG(ctx,client,c.EPGSources,best,filepath.Join(c.DataDir,"epg.xml"));err!=nil{log.Print("EPG refresh failed; prior EPG retained")}}
+ return len(best),nil
 }
 func subscriptionHandler(path,token string)http.Handler{
  mux:=http.NewServeMux()
@@ -228,6 +232,14 @@ func subscriptionHandler(path,token string)http.Handler{
   w.Header().Set("Cache-Control","private, no-store")
   w.Header().Set("X-Playlist-Generated",stat.ModTime().UTC().Format(time.RFC3339))
   http.ServeContent(w,r,"best.m3u",stat.ModTime(),f)
+ })
+ mux.HandleFunc("GET /epg.xml",func(w http.ResponseWriter,r *http.Request){
+  if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")),[]byte("Bearer "+token))!=1{http.Error(w,"unauthorized",401);return}
+  f,e:=os.Open(filepath.Join(filepath.Dir(path),"epg.xml"));if e!=nil{http.Error(w,"no EPG snapshot",503);return};defer f.Close()
+  stat,e:=f.Stat();if e!=nil{http.Error(w,"snapshot unavailable",503);return}
+  w.Header().Set("Content-Type","application/xml")
+  w.Header().Set("Cache-Control","private, no-store")
+  http.ServeContent(w,r,"epg.xml",stat.ModTime(),f)
  })
  mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){if _,e:=os.Stat(path);e!=nil{http.Error(w,"no snapshot",503);return};w.Write([]byte("snapshot available\n"))})
  return mux

@@ -3,6 +3,7 @@
     "https://example.test/channels.m3u",
     "https://example.test/another.m3u"
   ],
+  "epg_sources": [],
   "listen": "127.0.0.1:8080",
   "data_dir": "./data",
   "interval_seconds": 3600,
