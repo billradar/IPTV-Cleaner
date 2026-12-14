@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, stack/release-automation]
+    branches: [main, stack/release-automation, feat/public-release]
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

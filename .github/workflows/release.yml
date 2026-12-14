@@ -1,18 +1,20 @@
-name: Nightly and Stable draft
+name: Nightly and Stable release
 on:
   schedule:
     - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: Build only or prepare a stable draft (never publish)
+        description: Publish nightly prerelease, build only, or publish an explicitly requested stable release
         type: choice
         options:
           - nightly
+          - build-only
+          - stable
           - stable-draft
         default: nightly
       version:
-        description: Stable tag, e.g. v0.1.0 (stable-draft only)
+        description: Stable tag, e.g. v0.1.0 (stable or stable-draft)
         type: string
         required: false
 permissions:
@@ -31,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "Release workflow requires main"; exit 1; }
-          if [[ "$MODE" == stable-draft ]]; then
+          if [[ "$MODE" == stable || "$MODE" == stable-draft ]]; then
             [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid stable tag"; exit 1; }
           fi
   native:
@@ -204,8 +206,8 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
-  draft:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'stable-draft'
+  publish:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'build-only')
     needs: bundle
     runs-on: ubuntu-24.04
     permissions:
@@ -215,18 +217,53 @@ jobs:
         with:
           name: verified-release-bundle
           path: dist
-      - name: Create draft only
+      - name: Publish verified release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then MODE=nightly; fi
+          case "$MODE" in
+            nightly)
+              TAG="nightly-$GITHUB_RUN_ID"
+              title="IPTV Cleaner Nightly $GITHUB_RUN_ID"
+              ;;
+            stable|stable-draft)
+              [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+              TAG="$VERSION"
+              title="IPTV Cleaner $TAG"
+              ;;
+            *) echo "Unknown publish mode"; exit 1 ;;
+          esac
+          assets=(iptv-cleaner-linux-amd64.tar.gz iptv-cleaner-linux-arm64.tar.gz source.tar.gz checksums.sha256)
+          for asset in "${assets[@]}"; do test -s "dist/$asset"; done
           (cd dist && sha256sum -c checksums.sha256)
+          # Refuse to overwrite or reuse an existing release/tag.
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite"; exit 1
           fi
           if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
             echo "Tag already exists; refusing to overwrite"; exit 1
           fi
-          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "IPTV Cleaner $TAG" --notes "Validated AMD64 and ARM64 build. Draft only; maintainer review required before publication."
+          args=()
+          if [[ "$MODE" == nightly ]]; then args+=(--prerelease --latest=false); fi
+          # Stage all four verified assets before exposing a public release.
+          gh release create "$TAG" \
+            dist/iptv-cleaner-linux-amd64.tar.gz dist/iptv-cleaner-linux-arm64.tar.gz \
+            dist/source.tar.gz dist/checksums.sha256 \
+            --draft --target "$GITHUB_SHA" --title "$title" \
+            --notes "Validated Linux AMD64 and ARM64 builds and native container smoke tests. Source commit: $GITHUB_SHA. IPTV Cleaner remains an MVP; use authorized sources only." "${args[@]}"
+          expected="$(printf '%s\n' "${assets[@]}" | sort)"
+          actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
+          [[ "$actual" == "$expected" ]] || { echo "Asset set mismatch; leaving draft unpublished"; exit 1; }
+          if [[ "$MODE" == stable-draft ]]; then exit 0; fi
+          if [[ "$MODE" == nightly ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          gh release view "$TAG" --json url,isDraft,isPrerelease,tagName
