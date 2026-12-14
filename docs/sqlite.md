@@ -1,0 +1,3 @@
+# SQLite history
+
+Requires the native sqlite3 command (3.33+ with JSON output), FFmpeg and FFprobe. Go remains CGO-free; both Linux architectures use the distribution's sqlite3 package. On first start migrate quality-history.json into quality-history.sqlite3, retaining the legacy file for rollback. An initialization marker prevents repeated migration of an empty database. State replacement is transactional; only hashed candidate IDs and aggregate observations are stored. One service instance per state directory is required. Install sqlite3 alongside ffmpeg for systemd deployments. This uses the SQLite CLI rather than a Go database driver, deliberately avoiding a new module dependency and preserving cross-build simplicity.

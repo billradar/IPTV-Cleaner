@@ -213,10 +213,10 @@ func refresh(ctx context.Context,c config,client *http.Client,path string)(int,e
  for j:=range es{select{case jobs<-j:case <-ctx.Done():send=false};if !send{break}}
  close(jobs);wg.Wait()
  if ctx.Err()!=nil{return 0,ctx.Err()}
- historyPath:=filepath.Join(c.DataDir,"quality-history.json")
- history,err:=loadHistory(historyPath);if err!=nil{return 0,err}
+ historyPath:=filepath.Join(c.DataDir,"quality-history.sqlite3")
+ history,err:=loadSQLiteHistory(ctx,historyPath,filepath.Join(c.DataDir,"quality-history.json"));if err!=nil{return 0,err}
  updateHistory(history,rs,time.Now())
- if err:=saveHistory(historyPath,history);err!=nil{return 0,err}
+ if err:=saveSQLiteHistory(ctx,historyPath,history);err!=nil{return 0,err}
  best:=selectRanked(rs,history)
  if e:=publish(path,best);e!=nil{return 0,e}
  if len(c.EPGSources)>0 {if err:=refreshEPG(ctx,client,c.EPGSources,best,filepath.Join(c.DataDir,"epg.xml"));err!=nil{log.Print("EPG refresh failed; prior EPG retained")}}
@@ -247,7 +247,7 @@ func subscriptionHandler(path,token string)http.Handler{
 func serve(path string)error{
  c,e:=loadConfig(path);if e!=nil{return e}
  token:=os.Getenv("IPTV_TOKEN");if len(token)<24{return errors.New("IPTV_TOKEN must contain at least 24 characters")}
- for _,bin:=range []string{"ffmpeg","ffprobe"}{if _,e:=exec.LookPath(bin);e!=nil{return errors.New("FFmpeg and FFprobe required")}}
+ for _,bin:=range []string{"ffmpeg","ffprobe","sqlite3"}{if _,e:=exec.LookPath(bin);e!=nil{return errors.New("FFmpeg, FFprobe and sqlite3 required")}}
  if e=os.MkdirAll(c.DataDir,0700);e!=nil{return e}
  target:=filepath.Join(c.DataDir,"best.m3u")
  client:=publicClient();ctx,cancel:=context.WithCancel(context.Background());defer cancel()

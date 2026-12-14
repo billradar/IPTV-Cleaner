@@ -23,7 +23,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Install media tools
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg sqlite3
       - name: Test and vet
         run: |
           go test -race ./...
