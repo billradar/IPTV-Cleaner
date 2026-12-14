@@ -1,0 +1,232 @@
+name: Nightly and Stable draft
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build only or prepare a stable draft (never publish)
+        type: choice
+        options:
+          - nightly
+          - stable-draft
+        default: nightly
+      version:
+        description: Stable tag, e.g. v0.1.0 (stable-draft only)
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: iptv-release
+  cancel-in-progress: false
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate release request
+        env:
+          MODE: ${{ inputs.mode }}
+          TAG: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "Release workflow requires main"; exit 1; }
+          if [[ "$MODE" == stable-draft ]]; then
+            [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid stable tag"; exit 1; }
+          fi
+  native:
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg sqlite3
+      - name: Validate and package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          go test -race ./...
+          go vet ./...
+          mkdir -p package dist
+          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath -o package/iptv-cleaner ./cmd/iptv-cleaner
+          printf '#EXTM3U\n#EXTINF:-1,Fixture\nhttps://example.test/live\n' > /tmp/fixture.m3u
+          package/iptv-cleaner /tmp/fixture.m3u > /tmp/actual.m3u
+          cmp /tmp/fixture.m3u /tmp/actual.m3u
+          cp README.md package/
+          cp -r deploy docs package/
+          cp config.example.json package/
+          # Compose builds from source; use source.tar.gz rather than the binary-only bundle.
+          tar -C package -czf "dist/iptv-cleaner-linux-$ARCH.tar.gz" .
+      - name: Native container smoke
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker build --platform "linux/$ARCH" -t iptv-cleaner:ci .
+          docker run --rm --entrypoint /bin/sh iptv-cleaner:ci -c 'command -v ffmpeg && command -v ffprobe && command -v sqlite3 && test "$(id -u)" = 65532'
+          docker run --rm -v /tmp/fixture.m3u:/fixture.m3u:ro iptv-cleaner:ci /fixture.m3u > /tmp/container.m3u
+          cmp /tmp/fixture.m3u /tmp/container.m3u
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+  image:
+    needs: gate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          outputs: type=oci,dest=/tmp/iptv-cleaner.oci.tar
+  bundle:
+    needs: [native, image]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Verify assets and checksum
+        run: |
+          set -euo pipefail
+          test -s dist/iptv-cleaner-linux-amd64.tar.gz
+          test -s dist/iptv-cleaner-linux-arm64.tar.gz
+          git archive --format=tar.gz --prefix=IPTV-Cleaner/ "$GITHUB_SHA" > dist/source.tar.gz
+          (cd dist && sha256sum *.tar.gz > checksums.sha256 && sha256sum -c checksums.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'stable-draft'
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release-bundle
+          path: dist
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c checksums.sha256)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"; exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to overwrite"; exit 1
+          fi
+          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "IPTV Cleaner $TAG" --notes "Validated AMD64 and ARM64 build. Draft only; maintainer review required before publication."
