@@ -1,0 +1,38 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+umask 077
+p=/data/data/com.termux/files/usr
+[ "${PREFIX:-$p}" = "$p" ] || exit 1
+export PREFIX="$p" PATH="$p/bin:/system/bin"
+[ "$(id -u)" != 0 ] || exit 1
+dir="$p/etc/iptv-cleaner"
+for path in "$dir" "$p/var/lib/iptv-cleaner" "$p/var/log/iptv-cleaner"; do
+  [ ! -L "$path" ] || exit 1
+  mkdir -p "$path"
+  chmod 0700 "$path"
+done
+
+# Publish only completed private files, never clobber on upgrade/reinstall.
+create_once() (
+  dest="$dir/$1"
+  [ ! -L "$dest" ] || exit 1
+  if [ -e "$dest" ]; then
+    [ -f "$dest" ] || exit 1
+    chmod 0600 "$dest"
+    exit 0
+  fi
+  tmp=$(mktemp "$dir/.new.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+  case "$1" in
+    config.json) cat "$p/share/iptv-cleaner/config.default.json" > "$tmp" ;;
+    environment)
+      token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+      [ "${#token}" = 64 ] || exit 1
+      printf 'IPTV_TOKEN=%s\n' "$token" > "$tmp" ;;
+  esac
+  chmod 0600 "$tmp"
+  mv -nT "$tmp" "$dest"
+  [ ! -e "$tmp" ] || exit 1
+)
+create_once config.json
+create_once environment

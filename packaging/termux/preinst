@@ -1,0 +1,9 @@
+#!/system/bin/sh
+set -eu
+p=/data/data/com.termux/files/usr
+[ "${PREFIX:-$p}" = "$p" ] && [ -x "$p/bin/dpkg" ] && [ -x /system/bin/linker64 ] || exit 1
+[ "$(/system/bin/id -u)" -ne 0 ] && [ "$(/system/bin/getprop ro.build.version.sdk)" -ge 28 ] || exit 1
+case "$("$p/bin/dpkg" --print-architecture):$(/system/bin/uname -m)" in
+  aarch64:aarch64|x86_64:x86_64) ;;
+  *) echo 'Unsupported Termux ABI' >&2; exit 1 ;;
+esac
