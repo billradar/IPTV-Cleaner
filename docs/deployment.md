@@ -1,6 +1,6 @@
 # Deployment (Linux amd64 and arm64)
 
-Draft deployment configuration; verify CI and smoke tests before production use. Requires Linux x86_64 or aarch64, FFmpeg and FFprobe. No proxying or transcoding of client video streams.
+Draft deployment configuration; verify CI and smoke tests before production use. Requires Linux x86_64 or aarch64, FFmpeg, FFprobe and sqlite3. No proxying or transcoding of client video streams.
 
 ## Docker Compose
 
@@ -8,7 +8,7 @@ From the repo root, copy deploy/config.container.example.json to config.json and
 
 ## Native systemd
 
-Build with go build -trimpath -o iptv-cleaner ./cmd/iptv-cleaner on either architecture. Install ffmpeg from the OS package manager, copy executable to /usr/local/bin, and create /etc/iptv-cleaner (root-owned). Copy deploy/config.systemd.example.json to /etc/iptv-cleaner/config.json, set authorized sources. The DynamicUser must read the config: use systemd LoadCredential or a separate non-secret config plus private source management for confidential URLs; the example unit currently requires readable config (do not use this example for private URLs until credentials support is configured). Create /etc/iptv-cleaner/environment as root with mode 0600 containing IPTV_TOKEN=...; systemd loads it. Install deploy/iptv-cleaner.service in /etc/systemd/system/ and run systemctl daemon-reload then systemctl enable --now iptv-cleaner.
+Build with go build -trimpath -o iptv-cleaner ./cmd/iptv-cleaner on either architecture. Install ffmpeg and sqlite3 from the OS package manager, copy executable to /usr/local/bin, and create /etc/iptv-cleaner (root-owned). Copy deploy/config.systemd.example.json to /etc/iptv-cleaner/config.json, set authorized sources. Set config.json to root-owned mode 0600. The unit uses systemd LoadCredential to make it available privately to the DynamicUser. Requires a systemd version supporting LoadCredential and the %d credential directory specifier. Create /etc/iptv-cleaner/environment as root with mode 0600 containing IPTV_TOKEN=...; systemd loads it. Install deploy/iptv-cleaner.service in /etc/systemd/system/ and run systemctl daemon-reload then systemctl enable --now iptv-cleaner.
 
 ## Check
 
