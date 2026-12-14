@@ -19,7 +19,7 @@ async function update(){
   buttons(true);message('已连接');
  }catch(e){if(g===generation){buttons(false);message(e.message)}}
 }
-$('connect').onclick=()=>{generation++;token=$('token').value;$('token').value='';clearInterval(timer);if(!token){message('请输入令牌');return}update();timer=setInterval(update,10000)};
+$('connect').onclick=()=>{generation++;token=$('token').value;$('token').value='';clearInterval(timer);if(!token){buttons(false);$('status').replaceChildren();message('请输入令牌');return}update();timer=setInterval(update,10000)};
 $('disconnect').onclick=()=>{generation++;token='';clearInterval(timer);$('status').replaceChildren();buttons(false);message('已退出')};
 $('refresh').onclick=async()=>{try{await request('/api/refresh','POST');await update()}catch(e){message(e.message)}};
 async function download(path,name){try{const r=await request(path);const u=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}catch(e){message(e.message)}}

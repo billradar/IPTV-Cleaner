@@ -31,7 +31,7 @@ func sqlite(ctx context.Context,path,sql string)([]byte,error){
  // Restrict permissions on initial database creation. The state directory is private.
  f,e:=os.OpenFile(abs,os.O_CREATE|os.O_RDWR,0600);if e!=nil{return nil,e};if e=f.Close();e!=nil{return nil,e}
  ctx,cancel:=context.WithTimeout(ctx,30*time.Second);defer cancel()
- cmd:=exec.CommandContext(ctx,"sqlite3","-batch","-bail","-json","-cmd",".timeout 5000",abs)
+ cmd:=exec.CommandContext(ctx,"sqlite3","-init","/dev/null","-batch","-bail","-json","-cmd",".timeout 5000",abs)
  cmd.Stdin=strings.NewReader(sql)
  out,e:=cmd.Output();if e!=nil{return nil,errors.New("SQLite operation failed")}
  if len(out)>32<<20{return nil,errors.New("SQLite output limit")}
