@@ -53,10 +53,12 @@ def main():
         require(value.strip() == expected, key)
     root = "data/data/com.termux/files/usr/"
     src = Path(__file__).parent
-    controls = {s: (0o755, src / s) for s in ("preinst", "postinst")}
+    controls = {s: (0o755, src / s) for s in ("preinst", "postinst", "prerm")}
     controls["control"] = (0o644, None)
     files = {"bin/iptv-cleaner": (0o755, Path(binary)),
              "share/iptv-cleaner/config.default.json": (0o644, src / "config.default.json")}
+    for script in ("run", "log/run"):
+        files["libexec/iptv-cleaner/service/" + script] = (0o755, src / "service" / script)
     verify_tar(subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", path]), controls, True)
     verify_tar(subprocess.check_output(["dpkg-deb", "--fsys-tarfile", path]),
                {root + k: v for k, v in files.items()})
