@@ -6,5 +6,7 @@
   "listen": "127.0.0.1:8080",
   "data_dir": "/var/lib/iptv-cleaner",
   "interval_seconds": 3600,
-  "workers": 2
+  "workers": 2,
+  "max_snapshot_age_seconds": 21600,
+  "refresh_timeout_seconds": 7200
 }
