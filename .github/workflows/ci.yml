@@ -1,8 +1,11 @@
 name: CI
 on:
   push:
-  pull_request:
+    branches: [main, stack/release-automation]
   workflow_dispatch:
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -17,7 +20,35 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -26,6 +57,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg sqlite3
       - name: Test and vet
         run: |
+          gofmt -l ./cmd
           go test -race ./...
           go vet ./...
       - name: Build native binary
@@ -40,14 +72,42 @@ jobs:
           printf '#EXTM3U\n#EXTINF:-1,Test\nhttps://example.test/live\n' > /tmp/test.m3u
           dist/iptv-cleaner-linux-$GOARCH /tmp/test.m3u > /tmp/out.m3u
           cmp /tmp/test.m3u /tmp/out.m3u
-      - uses: actions/upload-artifact@v4
-        with:
-          name: iptv-cleaner-linux-${{ matrix.arch }}
-          path: dist/*
+      - name: Remove temporary build output
+        if: always()
+        run: rm -rf dist /tmp/test.m3u /tmp/out.m3u
   image:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
@@ -55,3 +115,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           outputs: type=oci,dest=/tmp/iptv-cleaner.oci.tar
+      - name: Remove temporary OCI output
+        if: always()
+        run: rm -f /tmp/iptv-cleaner.oci.tar

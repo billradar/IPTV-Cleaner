@@ -1,0 +1,3 @@
+# Web administration MVP
+
+Open /admin via loopback or a trusted TLS reverse proxy. Enter the existing IPTV_TOKEN. The browser keeps the token in memory only; no persistent storage or query-string tokens. Authenticated status and manual refresh endpoints expose counts and timing, not raw source URLs. Repeated refresh requests coalesce into one queued request; the scheduler remains single-threaded. Download best.m3u and epg.xml through authenticated requests. The dashboard does not yet modify source configuration, perform channel edits, or report per-candidate progress. Status is in-process and resets at restart; the prior playlist remains on disk.
