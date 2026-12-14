@@ -12,6 +12,6 @@ Build with go build -trimpath -o iptv-cleaner ./cmd/iptv-cleaner on either archi
 
 ## Check
 
-GET /healthz indicates presence of a snapshot only. GET /best.m3u and /epg.xml require Authorization: Bearer TOKEN. X-Playlist-Generated indicates playlist age. Initial refresh can take time depending on candidate count. Review logs with docker compose logs or journalctl -u iptv-cleaner. Keep port private; do not expose tokens or generated playlists in logs.
+GET /healthz requires a fresh, non-invalidated playlist snapshot. GET /best.m3u and /epg.xml require Authorization: Bearer TOKEN. X-Playlist-Generated indicates playlist age. Initial refresh can take time depending on candidate count. Review logs with docker compose logs or journalctl -u iptv-cleaner. Keep port private; do not expose tokens or generated playlists in logs.
 
 The defaults use two probe workers and cap CPU/memory; tune for small boards. The host's network must reach the sources; client reachability can differ. Restrict egress and isolate media probes as defense in depth.
