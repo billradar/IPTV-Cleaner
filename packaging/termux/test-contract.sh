@@ -67,7 +67,7 @@ sha256sum -c "$root/hashes"
 [[ "$(sqlite3 "$db" 'select i from fixture')" == 42 ]]
 if TERMUX_VERSION=fixture bash install.sh latest; then exit 1; fi
 if bash install.sh invalid-tag; then exit 1; fi
-# Exercise both exact-tag Termux installer paths with local downloads and a
+# Exercise both Termux installer paths with local downloads and a
 # fake dpkg/apt frontend. In particular, x86_64 is a single architecture.
 mkdir -p "$root/system/bin"
 sed -e "s,/data/data/com.termux/files/usr,$p,g" -e "s,/system/bin,$root/system/bin,g" -e "s|:$root/system/bin|:$root/system/bin:/usr/bin:/bin|g" install.sh > "$root/install.sh"
@@ -80,37 +80,98 @@ if [ "$1" = -m ]; then echo "$ABI"; else echo Linux; fi
 EOF
 cat > "$p/bin/dpkg" <<'EOF'
 #!/bin/sh
-echo "$ABI"
+echo "${DPKG_ARCH:-$ABI}"
 EOF
 cat > "$p/bin/dpkg-deb" <<'EOF'
 #!/bin/sh
 case "$3" in
   Architecture) echo "${BAD_ABI:-$ABI}" ;;
-  Package) echo iptv-cleaner-termux ;;
-  Version) echo 1.2.3 ;;
+  Package) echo "${PACKAGE_NAME:-iptv-cleaner-termux}" ;;
+  Version) echo "${PACKAGE_VERSION:-1.2.3}" ;;
   *) exit 1 ;;
 esac
 EOF
 cat > "$p/bin/apt-get" <<'EOF'
 #!/bin/sh
 set -eu
-[ "$1" = install ] && [ "${2##*/}" = "iptv-cleaner-termux_1.2.3_$ABI.deb" ] && [ -s "$2" ] || exit 1
-echo "$ABI" >> "$PREFIX/installed"
+if [ "$MODE" = termux ]; then
+  [ "$1" = --no-remove ]
+  shift
+fi
+confirm=interactive
+if [ "$1" = --assume-yes ]; then confirm=yes; shift; fi
+[ "$1" = install ] && [ "${2##*/}" = "$ASSET" ] && [ -s "$2" ] && [ "$#" = 2 ]
+printf '%s:%s\n' "$ABI" "$confirm" >> "$INSTALL_LOG"
+EOF
+cat > "$p/bin/sudo" <<'EOF'
+#!/bin/sh
+exec "$@"
 EOF
 cat > "$p/bin/curl" <<'EOF'
 #!/bin/bash
 set -eu
-asset="iptv-cleaner-termux_1.2.3_$ABI.deb"
+echo "$*" >> "$DOWNLOAD_LOG"
 case "${!#}" in
-  */checksums.sha256) printf '%s  %s\n' "$(printf fixture | sha256sum | cut -d' ' -f1)" "$asset" > "${!#}" ;;
-  */"$asset") printf fixture > "${!#}" ;;
-  *) exit 1 ;;
+ */releases/latest)
+   [[ ${FIXTURE:-} != no-stable ]] || exit 22
+   printf 'https://github.com/billradar/IPTV-Cleaner/releases/tag/v1.2.3' ;;
+ */checksums.sha256)
+   [[ ${FIXTURE:-} != no-manifest ]] || exit 22
+   [[ "$*" == *"/download/$TAG/checksums.sha256"* ]]
+   checksum=$(printf fixture | sha256sum | cut -d' ' -f1)
+   case "${FIXTURE:-}" in
+     no-asset) printf '%s  iptv-cleaner_1.2.3_amd64.deb\n' "$checksum" ;;
+     wrong-tag) printf '%s  iptv-cleaner-termux_9.9.9_%s.deb\n' "$checksum" "$ABI" ;;
+     duplicate) printf '%s  %s\n' "$checksum" "$ASSET" "$checksum" "$ASSET" ;;
+     *) printf '%s  %s\n' "$checksum" "$ASSET" ;;
+   esac > "${!#}" ;;
+ */"$ASSET")
+   [[ "$*" == *"/download/$TAG/$ASSET"* ]]
+   if [[ ${FIXTURE:-} == corrupt ]]; then printf corrupt > "${!#}"; else printf fixture > "${!#}"; fi ;;
+ *) exit 1 ;;
 esac
 EOF
-chmod +x "$p"/bin/{uname,dpkg,dpkg-deb,apt-get,curl} "$root/system/bin/getprop"
+chmod +x "$p"/bin/{uname,dpkg,dpkg-deb,apt-get,curl,sudo} "$root/system/bin/getprop"
+export PATH="$p/bin:$PATH" MODE=termux TERMUX_VERSION=test TAG=v1.2.3
+export INSTALL_LOG="$root/installed" DOWNLOAD_LOG="$root/downloads"
 for abi in aarch64 x86_64; do
-  ABI="$abi" TERMUX_VERSION=test PATH="$p/bin:$PATH" bash "$root/install.sh" v1.2.3
-  if BAD_ABI=amd64 ABI="$abi" TERMUX_VERSION=test PATH="$p/bin:$PATH" bash "$root/install.sh" v1.2.3; then exit 1; fi
+  export ABI="$abi" ASSET="iptv-cleaner-termux_1.2.3_$abi.deb"
+  bash "$root/install.sh" v1.2.3
+  bash "$root/install.sh" --yes v1.2.3
+  TAG=nightly-42 bash "$root/install.sh" nightly-42 --yes
+  bash "$root/install.sh" --yes
 done
-[[ $(cat "$p/installed") == $'aarch64\nx86_64' ]]
+expected=$'aarch64:interactive\naarch64:yes\naarch64:yes\naarch64:yes\nx86_64:interactive\nx86_64:yes\nx86_64:yes\nx86_64:yes'
+[[ $(cat "$INSTALL_LOG") == "$expected" ]]
+bash "$root/install.sh" --help | grep -q 'Termux only'
+fail() {
+  message=$1; shift
+  if "$@" > "$root/error" 2>&1; then
+    echo 'Unexpected installer success' >&2
+    return 1
+  fi
+  grep -Fq -- "$message" "$root/error"
+  [[ $(cat "$INSTALL_LOG") == "$expected" ]]
+}
+: > "$DOWNLOAD_LOG"
+fail 'Usage:' bash "$root/install.sh" --yes --yes
+fail 'Usage:' bash "$root/install.sh" --unknown
+fail 'Usage:' bash "$root/install.sh" latest v1.2.3
+fail 'Invalid release tag' bash "$root/install.sh" nightly-latest
+[[ ! -s "$DOWNLOAD_LOG" ]]
+fail 'Could not resolve a public stable release' env FIXTURE=no-stable bash "$root/install.sh" --yes
+fail 'Could not download checksums.sha256' env FIXTURE=no-manifest bash "$root/install.sh" --yes v1.2.3
+fail 'has no verified Termux package for x86_64' env FIXTURE=no-asset bash "$root/install.sh" --yes v1.2.3
+fail 'Missing or ambiguous package' env FIXTURE=duplicate bash "$root/install.sh" --yes v1.2.3
+fail 'Package version mismatch' env FIXTURE=wrong-tag bash "$root/install.sh" --yes v1.2.3
+fail 'FAILED' env FIXTURE=corrupt bash "$root/install.sh" --yes v1.2.3
+fail 'Termux package metadata mismatch' env BAD_ABI=amd64 bash "$root/install.sh" --yes v1.2.3
+fail 'Termux package metadata mismatch' env PACKAGE_NAME=iptv-cleaner bash "$root/install.sh" --yes v1.2.3
+fail 'Termux package metadata mismatch' env PACKAGE_VERSION=2.3.4 bash "$root/install.sh" --yes v1.2.3
+# Linux uses the original script and still grants only an interactive apt install.
+: > "$DOWNLOAD_LOG"
+fail '--yes is supported only in Termux' env TERMUX_VERSION= ABI=x86_64 DPKG_ARCH=amd64 bash install.sh --yes
+[[ ! -s "$DOWNLOAD_LOG" ]]
+env TERMUX_VERSION= ABI=x86_64 DPKG_ARCH=amd64 BAD_ABI=amd64 PACKAGE_NAME=iptv-cleaner MODE=linux ASSET=iptv-cleaner_1.2.3_amd64.deb bash install.sh v1.2.3
+[[ $(cat "$INSTALL_LOG") == "$expected"$'\nx86_64:interactive' ]]
 echo "Termux script contracts passed (host mocks only)"

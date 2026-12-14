@@ -2,8 +2,27 @@
 set -euo pipefail
 umask 077
 repo=https://github.com/billradar/IPTV-Cleaner
-tag=${1:-latest}
-[[ $# -le 1 ]] || { echo "Usage: bash install.sh [latest|vX.Y.Z|nightly-RUN_ID]" >&2; exit 2; }
+usage() {
+ echo "Usage: bash install.sh [--yes] [latest|vX.Y.Z|nightly-RUN_ID]"
+ echo "  --yes  Confirm installation of this package and its dependencies automatically (Termux only)."
+}
+if [[ $# -eq 1 && ( "$1" == --help || "$1" == -h ) ]]; then usage; exit 0; fi
+tag=latest
+has_tag=no
+assume_yes=no
+for arg in "$@"; do
+ case "$arg" in
+  --yes)
+   [[ "$assume_yes" == no ]] || { usage >&2; exit 2; }
+   assume_yes=yes ;;
+  -*)
+   usage >&2; exit 2 ;;
+  *)
+   [[ "$has_tag" == no ]] || { usage >&2; exit 2; }
+   tag=$arg
+   has_tag=yes ;;
+ esac
+done
 [[ "$tag" == latest || "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$tag" =~ ^nightly-[0-9]+$ ]] || { echo "Invalid release tag" >&2; exit 2; }
 [[ "$(uname -s)" == Linux ]] || { echo "Linux only" >&2; exit 2; }
 case "$(uname -m)" in
@@ -37,24 +56,41 @@ else
  echo "No supported package manager; use the release tar.gz and manual deployment instructions." >&2
  exit 1
 fi
+if [[ "$assume_yes" == yes && "$format" != termux ]]; then
+ echo "--yes is supported only in Termux. Omit it to use the interactive Linux installer." >&2
+ exit 2
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 download(){
- curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 600 --retry 2 "$1" -o "$2"
+ curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 600 --retry 2 "$1" -o "$2"
 }
 # Resolve latest once to a concrete stable tag, never mix files from two releases.
 if [[ "$tag" == latest ]]; then
- url=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "$repo/releases/latest")
- [[ "$url" =~ ^https://github\.com/billradar/IPTV-Cleaner/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "No public stable release found; specify an exact nightly tag if desired." >&2; exit 1; }
+ if ! url=$(curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 -o /dev/null -w '%{url_effective}' "$repo/releases/latest") ||
+    [[ ! "$url" =~ ^https://github\.com/billradar/IPTV-Cleaner/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  echo "Could not resolve a public stable release. Check $repo/releases or pass an exact published tag." >&2
+  exit 1
+ fi
  tag=${BASH_REMATCH[1]}
 fi
 base="$repo/releases/download/$tag"
-download "$base/checksums.sha256" "$tmp/checksums.sha256"
+if ! download "$base/checksums.sha256" "$tmp/checksums.sha256"; then
+ echo "Could not download checksums.sha256 for $tag. Check connectivity and that this release is public: $repo/releases" >&2
+ exit 1
+fi
 # Allow exactly one expected package filename, and exactly one 64-digit checksum.
 mapfile -t matches < <(awk -v pat="$pattern" 'NF==2 && $2 ~ pat && length($1)==64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1 " " $2}' "$tmp/checksums.sha256")
-[[ ${#matches[@]} == 1 ]] || { echo "Missing or ambiguous package in checksum manifest" >&2; exit 1; }
+if [[ ${#matches[@]} != 1 ]]; then
+ if [[ "$format" == termux && ${#matches[@]} == 0 ]]; then
+  echo "Release $tag has no verified Termux package for $rpmarch. Choose a published tag with a matching Termux DEB and checksum, or wait for Android qualification: $repo/releases" >&2
+ else
+  echo "Missing or ambiguous package in checksum manifest for $tag. Nothing was installed." >&2
+ fi
+ exit 1
+fi
 read -r digest asset <<< "${matches[0]}"
 if [[ "$tag" == v* ]]; then
  version=${tag#v}
@@ -71,8 +107,10 @@ if [[ "$format" == termux ]]; then
     "$(dpkg-deb -f "$tmp/$asset" Architecture)" == "$rpmarch" &&
     "$(dpkg-deb -f "$tmp/$asset" Version)" == "$version" ]] ||
    { echo 'Termux package metadata mismatch' >&2; exit 1; }
- apt-get install "$tmp/$asset"
- echo "Installed. Edit $PREFIX/etc/iptv-cleaner/config.json before enabling iptv-cleaner."
+ apt_options=(--no-remove)
+ if [[ "$assume_yes" == yes ]]; then apt_options+=(--assume-yes); fi
+ apt-get "${apt_options[@]}" install "$tmp/$asset"
+ echo "Installed. Add authorized sources to $PREFIX/etc/iptv-cleaner/config.json, reopen Termux, then run: sv up iptv-cleaner"
  exit 0
 elif [[ "$format" == deb ]]; then
  [[ "$(dpkg-deb -f "$tmp/$asset" Package)" == iptv-cleaner && "$(dpkg-deb -f "$tmp/$asset" Architecture)" == "$arch" ]]
