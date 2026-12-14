@@ -1,0 +1,10 @@
+{
+  "sources": [
+    "https://example.test/channels.m3u",
+    "https://example.test/another.m3u"
+  ],
+  "listen": "127.0.0.1:8080",
+  "data_dir": "./data",
+  "interval_seconds": 3600,
+  "workers": 4
+}

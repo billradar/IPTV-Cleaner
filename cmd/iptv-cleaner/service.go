@@ -1,0 +1,245 @@
+package main
+
+import (
+ "bytes"
+ "context"
+ "crypto/subtle"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "io"
+ "log"
+ "net"
+ "net/http"
+ "net/netip"
+ "net/url"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "sort"
+ "strconv"
+ "strings"
+ "sync"
+ "time"
+)
+
+const maxList = 8 << 20
+const maxSample = 2 << 20
+
+type config struct {
+ Sources []string `json:"sources"`
+ Listen string `json:"listen"`
+ DataDir string `json:"data_dir"`
+ IntervalSeconds int `json:"interval_seconds"`
+ Workers int `json:"workers"`
+}
+func loadConfig(path string) (config,error) {
+ c:=config{Listen:"127.0.0.1:8080",DataDir:"./data",IntervalSeconds:3600,Workers:4}
+ f,err:=os.Open(path); if err!=nil{return c,err}; defer f.Close()
+ b,err:=io.ReadAll(io.LimitReader(f,65537)); if err!=nil||len(b)>65536{return c,errors.New("invalid config size")}
+ d:=json.NewDecoder(bytes.NewReader(b)); d.DisallowUnknownFields()
+ if d.Decode(&c)!=nil || d.Decode(new(any))!=io.EOF {return c,errors.New("invalid configuration")}
+ if len(c.Sources)==0||len(c.Sources)>32||c.Workers<1||c.Workers>16||c.IntervalSeconds<60||c.IntervalSeconds>86400||c.DataDir=="" {return c,errors.New("configuration values outside supported limits")}
+ for _,s:=range c.Sources {if _,err:=safeURL(s);err!=nil{return c,errors.New("invalid source URL")}}
+ return c,nil
+}
+
+var blocked=[]netip.Prefix{
+ netip.MustParsePrefix("0.0.0.0/8"),netip.MustParsePrefix("100.64.0.0/10"),
+ netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.2.0/24"),
+ netip.MustParsePrefix("198.18.0.0/15"),netip.MustParsePrefix("198.51.100.0/24"),
+ netip.MustParsePrefix("203.0.113.0/24"),netip.MustParsePrefix("240.0.0.0/4"),
+ netip.MustParsePrefix("2001::/23"),netip.MustParsePrefix("2001:db8::/32"),
+ netip.MustParsePrefix("2002::/16"),netip.MustParsePrefix("3fff::/20"),
+}
+func allowedIP(ip netip.Addr) bool {
+ ip=ip.Unmap()
+ if !ip.IsGlobalUnicast()||ip.IsPrivate()||ip.IsLoopback()||ip.IsLinkLocalUnicast() {return false}
+ if ip.Is6()&&!netip.MustParsePrefix("2000::/3").Contains(ip){return false}
+ for _,p:=range blocked {if p.Contains(ip){return false}}
+ return true
+}
+func safeURL(s string)(*url.URL,error){
+ u,e:=url.Parse(s)
+ if e!=nil||u.Hostname()==""||u.User!=nil||u.Fragment!=""||(u.Scheme!="http"&&u.Scheme!="https"){return nil,errors.New("unsupported URL")}
+ if p:=u.Port();p!=""&&p!="80"&&p!="443"&&p!="8080"&&p!="8443"{return nil,errors.New("unsupported port")}
+ return u,nil
+}
+func publicClient()*http.Client{
+ d:=net.Dialer{Timeout:5*time.Second}
+ tr:=&http.Transport{Proxy:nil,MaxIdleConns:16,MaxIdleConnsPerHost:2,MaxConnsPerHost:2,IdleConnTimeout:30*time.Second,TLSHandshakeTimeout:5*time.Second,ResponseHeaderTimeout:8*time.Second,MaxResponseHeaderBytes:65536}
+ tr.DialContext=func(ctx context.Context,network,address string)(net.Conn,error){
+  host,port,e:=net.SplitHostPort(address);if e!=nil{return nil,e}
+  ips,e:=net.DefaultResolver.LookupNetIP(ctx,"ip",host);if e!=nil{return nil,errors.New("DNS failed")}
+  for _,ip:=range ips {if !allowedIP(ip){return nil,errors.New("non-public address blocked")}}
+  for _,ip:=range ips {if conn,e:=d.DialContext(ctx,network,net.JoinHostPort(ip.String(),port));e==nil{return conn,nil}}
+  return nil,errors.New("connection failed")
+ }
+ return &http.Client{Transport:tr,Timeout:15*time.Second,CheckRedirect:func(r *http.Request,via []*http.Request)error{
+  if len(via)>=4{return errors.New("too many redirects")}
+  if _,e:=safeURL(r.URL.String());e!=nil{return e}
+  if via[0].URL.Scheme=="https"&&r.URL.Scheme!="https"{return errors.New("TLS downgrade blocked")}
+  return nil
+ }}
+}
+func download(ctx context.Context,client *http.Client,address string,limit int,truncate bool)([]byte,*url.URL,error){
+ u,e:=safeURL(address);if e!=nil{return nil,nil,e}
+ r,e:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil);if e!=nil{return nil,nil,errors.New("request failed")}
+ r.Header.Set("User-Agent","IPTV-Cleaner/0.1")
+ resp,e:=client.Do(r);if e!=nil{return nil,nil,errors.New("fetch failed")};defer resp.Body.Close()
+ if resp.StatusCode!=200{return nil,nil,fmt.Errorf("HTTP status %d",resp.StatusCode)}
+ b,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit)+1));if e!=nil{return nil,nil,errors.New("read failed")}
+ if len(b)>limit{if !truncate{return nil,nil,errors.New("response too large")};b=b[:limit]}
+ return b,resp.Request.URL,nil
+}
+func fetchEntries(ctx context.Context,client *http.Client,address string)([]entry,error){
+ b,base,e:=download(ctx,client,address,maxList,false);if e!=nil{return nil,e}
+ // Resolve relative URLs without rewriting signed absolute URLs.
+ lines:=strings.Split(string(b),"\n")
+ for i,l:=range lines {
+  s:=strings.TrimSpace(l)
+  if s==""||strings.HasPrefix(s,"#")||strings.HasPrefix(s,"\uFEFF"){continue}
+  u,e:=url.Parse(s);if e!=nil{return nil,errors.New("invalid playlist URI")}
+  if !u.IsAbs(){lines[i]=base.ResolveReference(u).String()}
+ }
+ es,e:=parse(strings.NewReader(strings.Join(lines,"\n")));if e!=nil{return nil,errors.New("invalid IPTV playlist")}
+ return es,nil
+}
+func splitInfo(s string)(string,string){
+ quoted:=false
+ for i,c:=range s {if c=='"'{quoted=!quoted};if c==','&&!quoted{return s[:i],strings.TrimSpace(s[i+1:])}}
+ return s,""
+}
+func attribute(s,key string)string{
+ // Parse only quoted attributes with a token boundary.
+ needle:=key+"=\""
+ for i:=0;i<len(s);{
+  j:=strings.Index(s[i:],needle);if j<0{return ""};j+=i
+  k:=j+len(needle);end:=strings.IndexByte(s[k:],'"');if end<0{return ""}
+  if j>0&&(s[j-1]==' '||s[j-1]=='\t'){return s[k:k+end]}
+  i=k+end+1
+ }
+ return ""
+}
+func norm(s string)string{return strings.ToLower(strings.Join(strings.Fields(s)," "))}
+func channelKey(e entry)string{
+ attrs,name:=splitInfo(e.info)
+ id:=norm(attribute(attrs,"tvg-id"))
+ if id!=""{return "id:"+id}
+ if name==""{return "url:"+e.address}
+ // Keep regions/categories distinct in the fallback.
+ return "name:"+norm(attribute(attrs,"group-title"))+"\x00"+norm(name)
+}
+func candidateKey(e entry)string{return channelKey(e)+"\x00"+e.address+"\x00"+strings.Join(e.options,"\n")}
+
+func mediaSample(ctx context.Context,client *http.Client,address string,depth int)([]byte,error){
+ if depth>2{return nil,errors.New("HLS nesting limit")}
+ b,base,e:=download(ctx,client,address,maxSample,true);if e!=nil{return nil,e}
+ if !bytes.HasPrefix(bytes.TrimSpace(b),[]byte("#EXTM3U")){return b,nil}
+ if len(b)>256<<10{return nil,errors.New("HLS manifest too large")}
+ var last,variant string
+ isMaster:=false
+ for _,l:=range strings.Split(string(b),"\n"){
+  l=strings.TrimSpace(l)
+  if strings.HasPrefix(l,"#EXT-X-ENDLIST")||strings.HasPrefix(l,"#EXT-X-BYTERANGE")||strings.HasPrefix(l,"#EXT-X-MAP")||strings.HasPrefix(l,"#EXT-X-KEY")||strings.HasPrefix(l,"#EXT-X-SESSION-KEY"){return nil,errors.New("unsupported or ended HLS")}
+  if strings.HasPrefix(l,"#EXT-X-STREAM-INF:"){isMaster=true}
+  if l!=""&&!strings.HasPrefix(l,"#"){last=l;if isMaster&&variant==""{variant=l}}
+ }
+ if isMaster{last=variant}
+ if last==""{return nil,errors.New("empty HLS")}
+ u,e:=url.Parse(last);if e!=nil{return nil,errors.New("invalid HLS URI")}
+ target:=base.ResolveReference(u)
+ if base.Scheme=="https"&&target.Scheme!="https"{return nil,errors.New("TLS downgrade blocked")}
+ return mediaSample(ctx,client,target.String(),depth+1)
+}
+type quality struct{ pixels int; latency time.Duration }
+func verifySample(ctx context.Context,b []byte)(int,error){
+ // Force MPEG-TS demuxing and pipe-only I/O. Never give FFmpeg remote URLs.
+ probe:=exec.CommandContext(ctx,"ffprobe","-v","error","-protocol_whitelist","pipe","-f","mpegts","-probesize","2097152","-analyzeduration","3000000","-select_streams","v:0","-show_entries","stream=width,height","-of","json","pipe:0")
+ probe.Stdin=bytes.NewReader(b)
+ raw,e:=probe.Output();if e!=nil{return 0,errors.New("media metadata unavailable")}
+ var meta struct{Streams []struct{Width,Height int}}
+ if json.Unmarshal(raw,&meta)!=nil||len(meta.Streams)==0{return 0,errors.New("video unavailable")}
+ v:=meta.Streams[0];if v.Width<1||v.Height<1||v.Width>8192||v.Height>8192{return 0,errors.New("unsupported dimensions")}
+ cmd:=exec.CommandContext(ctx,"ffmpeg","-nostdin","-v","error","-protocol_whitelist","pipe","-f","mpegts","-threads","1","-i","pipe:0","-map","0:v:0","-frames:v","1","-threads","1","-progress","pipe:1","-f","null","-")
+ cmd.Stdin=bytes.NewReader(b)
+ out,e:=cmd.Output();if e!=nil{return 0,errors.New("decode failed")}
+ for _,line:=range strings.Split(string(out),"\n"){if strings.HasPrefix(line,"frame="){n,_:=strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line,"frame=")));if n>0{return v.Width*v.Height,nil}}}
+ return 0,errors.New("no decoded frame")
+}
+func probe(ctx context.Context,client *http.Client,e entry)(quality,error){
+ if len(e.options)>0{return quality{},errors.New("playback options not supported by service probes")}
+ ctx,cancel:=context.WithTimeout(ctx,35*time.Second);defer cancel()
+ start:=time.Now()
+ b,err:=mediaSample(ctx,client,e.address,0);if err!=nil{return quality{},err}
+ latency:=time.Since(start)
+ pixels,err:=verifySample(ctx,b);return quality{pixels,latency},err
+}
+type result struct{ e entry; q quality; ok bool }
+func selectBest(rs []result)[]entry{
+ best:=map[string]result{}
+ for _,r:=range rs{
+  if !r.ok{continue}
+  k:=channelKey(r.e);old,exists:=best[k]
+  if !exists||r.q.pixels>old.q.pixels||(r.q.pixels==old.q.pixels&&(r.q.latency<old.q.latency||(r.q.latency==old.q.latency&&r.e.address<old.e.address))){best[k]=r}
+ }
+ keys:=make([]string,0,len(best));for k:=range best{keys=append(keys,k)};sort.Strings(keys)
+ es:=make([]entry,0,len(keys));for _,k:=range keys{es=append(es,best[k].e)};return es
+}
+func publish(path string,es []entry)error{
+ if len(es)==0{return errors.New("no verified candidates")}
+ f,e:=os.CreateTemp(filepath.Dir(path),".playlist-*");if e!=nil{return e};defer os.Remove(f.Name());defer f.Close()
+ if _,e=fmt.Fprintln(f,"#EXTM3U");e!=nil{return e}
+ for _,x:=range es{
+  if _,e=fmt.Fprintln(f,x.info);e!=nil{return e}
+  for _,o:=range x.options{if _,e=fmt.Fprintln(f,o);e!=nil{return e}}
+  if _,e=fmt.Fprintln(f,x.address);e!=nil{return e}
+ }
+ if e=f.Sync();e!=nil{return e};if e=f.Close();e!=nil{return e}
+ return os.Rename(f.Name(),path)
+}
+func refresh(ctx context.Context,c config,client *http.Client,path string)(int,error){
+ var es []entry;seen:=map[string]bool{}
+ for _,source:=range c.Sources{
+  items,e:=fetchEntries(ctx,client,source);if e!=nil{return 0,errors.New("source fetch failed; previous snapshot retained")}
+  for _,x:=range items{k:=candidateKey(x);if !seen[k]{seen[k]=true;es=append(es,x);if len(es)>20000{return 0,errors.New("candidate limit exceeded")}}}
+ }
+ rs:=make([]result,len(es))
+ jobs:=make(chan int);var wg sync.WaitGroup
+ for i:=0;i<c.Workers;i++{wg.Add(1);go func(){defer wg.Done();for j:=range jobs{q,e:=probe(ctx,client,es[j]);rs[j]=result{es[j],q,e==nil}}}()}
+ send:=true
+ for j:=range es{select{case jobs<-j:case <-ctx.Done():send=false};if !send{break}}
+ close(jobs);wg.Wait()
+ if ctx.Err()!=nil{return 0,ctx.Err()}
+ best:=selectBest(rs)
+ if e:=publish(path,best);e!=nil{return 0,e};return len(best),nil
+}
+func subscriptionHandler(path,token string)http.Handler{
+ mux:=http.NewServeMux()
+ mux.HandleFunc("GET /best.m3u",func(w http.ResponseWriter,r *http.Request){
+  if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")),[]byte("Bearer "+token))!=1{http.Error(w,"unauthorized",401);return}
+  f,e:=os.Open(path);if e!=nil{http.Error(w,"no snapshot",503);return};defer f.Close()
+  stat,e:=f.Stat();if e!=nil{http.Error(w,"snapshot unavailable",503);return}
+  w.Header().Set("Content-Type","audio/x-mpegurl")
+  w.Header().Set("Cache-Control","private, no-store")
+  w.Header().Set("X-Playlist-Generated",stat.ModTime().UTC().Format(time.RFC3339))
+  http.ServeContent(w,r,"best.m3u",stat.ModTime(),f)
+ })
+ mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){if _,e:=os.Stat(path);e!=nil{http.Error(w,"no snapshot",503);return};w.Write([]byte("snapshot available\n"))})
+ return mux
+}
+func serve(path string)error{
+ c,e:=loadConfig(path);if e!=nil{return e}
+ token:=os.Getenv("IPTV_TOKEN");if len(token)<24{return errors.New("IPTV_TOKEN must contain at least 24 characters")}
+ for _,bin:=range []string{"ffmpeg","ffprobe"}{if _,e:=exec.LookPath(bin);e!=nil{return errors.New("FFmpeg and FFprobe required")}}
+ if e=os.MkdirAll(c.DataDir,0700);e!=nil{return e}
+ target:=filepath.Join(c.DataDir,"best.m3u")
+ client:=publicClient();ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+ go func(){for{
+  cycle,stop:=context.WithTimeout(ctx,2*time.Hour);n,e:=refresh(cycle,c,client,target);stop()
+  if e!=nil{log.Print("refresh failed; previous snapshot retained")}else{log.Printf("published %d channels",n)}
+  select{case <-ctx.Done():return;case <-time.After(time.Duration(c.IntervalSeconds)*time.Second):}
+ }}()
+ server:=&http.Server{Addr:c.Listen,Handler:subscriptionHandler(target,token),ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
+ return server.ListenAndServe()
+}

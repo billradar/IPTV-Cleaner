@@ -5,3 +5,4 @@
 *.m3u8
 *.xml.gz
 .env
+/config.json

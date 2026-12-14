@@ -82,6 +82,11 @@ func run(args []string, out io.Writer) error {
 }
 
 func main() {
+ if len(os.Args)>1 && os.Args[1]=="serve" {
+  if len(os.Args)!=3 { fmt.Fprintln(os.Stderr,"usage: iptv-cleaner serve CONFIG.json"); os.Exit(1) }
+  if err:=serve(os.Args[2]); err!=nil {fmt.Fprintln(os.Stderr,"service startup failed");os.Exit(1)}
+  return
+ }
  if err := run(os.Args[1:],os.Stdout); err != nil {
   fmt.Fprintln(os.Stderr,err)
   os.Exit(1)
