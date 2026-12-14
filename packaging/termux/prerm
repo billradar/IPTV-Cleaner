@@ -1,0 +1,22 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+p=/data/data/com.termux/files/usr
+export PREFIX="$p" PATH="$p/bin:/system/bin"
+svc="$p/libexec/iptv-cleaner/service"
+link="$p/var/service/iptv-cleaner"
+[ -L "$link" ] || exit 0
+[ "$(readlink "$link")" = "$svc" ] || exit 1
+# FIFO existence alone is not a liveness signal after Termux was killed.
+state=$(sv status "$svc" 2>&1) || :
+case "$state" in
+  run:*|down:*|finish:*)
+    case "$1:$state" in
+      upgrade:run:*) [ -e "$svc/down" ] || : > "$svc/.restart-after-upgrade" ;;
+    esac
+    sv -w 15 stop "$svc" ;;
+  *'supervise not running'*|*'supervise/ok'*|*'runsv not running'*) ;;
+  *) echo 'Unable to verify service state; stop it before retrying' >&2; exit 1 ;;
+esac
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+  rm -f -- "$link" "$svc/.restart-after-upgrade"
+fi

@@ -9,10 +9,23 @@ tag=${1:-latest}
 case "$(uname -m)" in
  x86_64) arch=amd64; rpmarch=x86_64;;
  aarch64|arm64) arch=arm64; rpmarch=aarch64;;
- *) echo "Only Linux AMD64 and ARM64 are supported" >&2; exit 2;;
+ *) echo "Only AMD64 and ARM64 are supported" >&2; exit 2;;
 esac
 for bin in curl sha256sum awk mktemp; do command -v "$bin" >/dev/null || { echo "Missing dependency: $bin" >&2; exit 1; }; done
-if command -v dpkg >/dev/null && command -v apt-get >/dev/null; then
+if [[ -e /system/bin/linker64 || -e /system/bin/getprop || -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == /data/* ]]; then
+ # Android must not fall through to a Linux package manager or sudo.
+ p=/data/data/com.termux/files/usr
+ [[ "${PREFIX:-}" == "$p" && -x /system/bin/linker64 && -x /system/bin/getprop &&
+    "$(id -u)" != 0 && "$(/system/bin/getprop ro.build.version.sdk)" -ge 28 &&
+    -x "$p/bin/bash" && -x "$p/bin/apt-get" && -x "$p/bin/dpkg-deb" &&
+    "$("$p/bin/dpkg" --print-architecture)" == "$rpmarch" ]] ||
+   { echo "Requires stock non-root Termux (API 28+, matching 64-bit ABI)" >&2; exit 1; }
+ export PATH="$p/bin:/system/bin"
+ export TMPDIR="${TMPDIR:-$p/tmp}"
+ [[ "$TMPDIR" == "$p"/tmp || "$TMPDIR" == "$p"/tmp/* ]] && [[ -d "$TMPDIR" && -w "$TMPDIR" ]] || exit 1
+ format=termux
+ pattern="^iptv-cleaner-termux_[0-9]+[.][0-9]+[.][0-9]+_${rpmarch}[.]deb$"
+elif command -v dpkg >/dev/null && command -v apt-get >/dev/null; then
  [[ "$(dpkg --print-architecture)" == "$arch" ]] || { echo "Kernel/userspace architecture mismatch" >&2; exit 1; }
  format=deb
  pattern="^iptv-cleaner_[0-9]+\.[0-9]+\.[0-9]+_${arch}\.deb$"
@@ -45,12 +58,23 @@ mapfile -t matches < <(awk -v pat="$pattern" 'NF==2 && $2 ~ pat && length($1)==6
 read -r digest asset <<< "${matches[0]}"
 if [[ "$tag" == v* ]]; then
  version=${tag#v}
- if [[ "$format" == deb ]]; then expected="iptv-cleaner_${version}_${arch}.deb"; else expected="iptv-cleaner-${version}-1.${rpmarch}.rpm"; fi
+ if [[ "$format" == termux ]]; then expected="iptv-cleaner-termux_${version}_${rpmarch}.deb"
+ elif [[ "$format" == deb ]]; then expected="iptv-cleaner_${version}_${arch}.deb"; else expected="iptv-cleaner-${version}-1.${rpmarch}.rpm"; fi
  [[ "$asset" == "$expected" ]] || { echo "Package version mismatch" >&2; exit 1; }
 fi
 download "$base/$asset" "$tmp/$asset"
 (cd "$tmp"; printf '%s  %s\n' "$digest" "$asset" | sha256sum -c -)
-if [[ "$format" == deb ]]; then
+if [[ "$format" == termux ]]; then
+ version=${asset#iptv-cleaner-termux_}
+ version=${version%_*}
+ [[ "$(dpkg-deb -f "$tmp/$asset" Package)" == iptv-cleaner-termux &&
+    "$(dpkg-deb -f "$tmp/$asset" Architecture)" == "$rpmarch" &&
+    "$(dpkg-deb -f "$tmp/$asset" Version)" == "$version" ]] ||
+   { echo 'Termux package metadata mismatch' >&2; exit 1; }
+ apt-get install "$tmp/$asset"
+ echo "Installed. Edit $PREFIX/etc/iptv-cleaner/config.json before enabling iptv-cleaner."
+ exit 0
+elif [[ "$format" == deb ]]; then
  [[ "$(dpkg-deb -f "$tmp/$asset" Package)" == iptv-cleaner && "$(dpkg-deb -f "$tmp/$asset" Architecture)" == "$arch" ]]
 else
  [[ "$(rpm -qp --qf '%{NAME} %{ARCH}' "$tmp/$asset")" == "iptv-cleaner $rpmarch" ]]

@@ -1,0 +1,21 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+umask 077
+exec 2>&1
+export PREFIX=/data/data/com.termux/files/usr
+export PATH="$PREFIX/bin:/system/bin"
+export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+[[ "$TMPDIR" == "$PREFIX"/tmp || "$TMPDIR" == "$PREFIX"/tmp/* ]] && [[ -d "$TMPDIR" && -w "$TMPDIR" ]] || exit 1
+export SQLITE_TMPDIR="$TMPDIR"
+export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
+[[ -r "$SSL_CERT_FILE" ]] || exit 1
+cd "$PREFIX/var/lib/iptv-cleaner"
+dir="$PREFIX/etc/iptv-cleaner"
+[[ ! -L "$dir/environment" && -f "$dir/environment" && ! -L "$dir/config.json" ]] || exit 1
+# Never evaluate, trace, or pass token data on the command line.
+mapfile -t lines < "$dir/environment"
+[[ ${#lines[@]} == 1 && "${lines[0]}" == IPTV_TOKEN=* ]] || exit 1
+export IPTV_TOKEN="${lines[0]#IPTV_TOKEN=}"
+unset lines
+[[ ${#IPTV_TOKEN} -ge 24 ]] || exit 1
+exec "$PREFIX/bin/iptv-cleaner" serve "$dir/config.json"

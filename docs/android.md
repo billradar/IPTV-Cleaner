@@ -1,0 +1,78 @@
+# Android Bionic / Termux
+
+Native command-line program, not an APK. Target: 64-bit ARM or x86 Android
+API 28 or newer and a working, supported Termux installation. No root, Linux
+guest, SELinux changes or system partition writes. All packages are specific
+to the standard Termux app's primary-user prefix. A renamed app, secondary
+Android user or different prefix needs a separate build. Install and execute
+in app-private storage, **not** shared/external storage. Other apps on the
+same phone can reach loopback: keep the token private.
+
+## Installation and updates
+
+Use a release whose manifest includes your architecture. Inspect install.sh
+from that exact release and check its SHA-256 against checksums.sha256 before
+running it. The manifest protects integrity, not authenticity of the publisher.
+Run inside Termux (bash, coreutils, curl, awk and apt available):
+
+    bash install.sh latest
+    # Alternatively: bash install.sh nightly-RUN_ID or bash install.sh vX.Y.Z
+    # Or, after verifying the exact DEB: apt install ./iptv-cleaner-termux_VERSION_aarch64.deb
+
+The package name is iptv-cleaner-termux; never install a Debian Linux DEB.
+Termux dpkg uses aarch64 / x86_64 literally; Debian's underscore warning on
+the packaging host is expected. The separate dpkg-deb builder avoids generic
+Linux nFPM ABI conversion and the cost of building an Android toolchain in
+the Termux package repository. It embeds the fixed /data/data/com.termux/files/usr
+prefix. Installation depends on ffmpeg (including ffprobe), sqlite (sqlite3),
+ca-certificates, bash, coreutils and termux-services (runit). The same installer
+upgrades without regenerating configuration, keys or data. Moving from a newer
+stable package to a lower-numbered Nightly is not an automatic downgrade.
+
+The default service is **down**. Supply at least one authorized public HTTPS
+source in $PREFIX/etc/iptv-cleaner/config.json. The private environment file
+in that directory contains a random IPTV_TOKEN. Do not copy it into shell
+arguments, logs or public issues. No user config or token ships in the DEB.
+State lives in $PREFIX/var/lib/iptv-cleaner. The service runs in the foreground
+under runit and uses $TMPDIR (normally $PREFIX/tmp), including for SQLite.
+
+Restart the Termux shell once after installing termux-services, then:
+
+    sv up iptv-cleaner                 # start this session
+    sv status iptv-cleaner
+    sv -w 15 restart iptv-cleaner
+    sv -w 15 stop iptv-cleaner
+    sv-enable iptv-cleaner             # opt in to automatic startup
+    sv-disable iptv-cleaner            # stop and disable automatic startup
+    tail -n 50 "$PREFIX/var/log/iptv-cleaner/current"
+    apt remove iptv-cleaner-termux    # stop only this service; preserve private data
+
+The service entry is $PREFIX/var/service/iptv-cleaner. Use only runit, not
+a second background copy or PID file. Open http://127.0.0.1:8080/admin in
+your local browser. If desired, manually configure Termux:Boot to source
+$PREFIX/etc/profile.d/start-services.sh in ~/.termux/boot/start-services.
+No extra app is installed by this project. Doze, power management, heat,
+background limits and Android force-stop can delay refreshes or kill the
+whole app; runit cannot revive Termux after a force-stop. No automatic wake
+lock or power-policy changes. If you deliberately use termux-wake-lock for
+a session, monitor heat and discharge and use termux-wake-unlock afterwards.
+
+## Manual CLI and service
+
+For CLI-only use extract the correct Android archive into your Termux home
+and run ./iptv-cleaner first.m3u second.m3u > merged.m3u. For manual service
+use with the dependencies above, supply IPTV_TOKEN privately, set SSL_CERT_FILE
+to $PREFIX/etc/tls/cert.pem, and use ./iptv-cleaner serve CONFIG.json. Don't
+run manually alongside the managed copy. Default concurrency is two workers,
+at most two media subprocesses at once, refresh every 7200 seconds, timeout
+7200 seconds (adjust refresh_timeout_seconds for candidate count), snapshot
+TTL 21600 seconds. No continuous relay. TCP/DNS, private-network protection,
+redirect checks, TLS verification, HLS limits and ranking are shared with
+Linux. Restricted networks or IPv6-only DNS64 can fail closed; don't disable
+SSRF checks. FFmpeg allocation flags are not a whole-process memory limit.
+
+Build on Linux x86_64 with Go from go.mod and official NDK 29.0.14206865.
+Set ANDROID_NDK_HOME, then run bash packaging/android/build.sh arm64 (or
+amd64) from a clean commit. CGO is intentional: Android amd64 needs external
+linking, and both ABIs use Bionic DNS. Native ELF inspection is not a device test.
+See packaging/termux/build.sh for the separate package builder.

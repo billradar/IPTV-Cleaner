@@ -23,7 +23,10 @@ umask 022
 root="$tmp/pkg"
 install -Dm0755 "$binary" "$root$prefix/bin/iptv-cleaner"
 install -Dm0644 packaging/termux/config.default.json "$root$prefix/share/iptv-cleaner/config.default.json"
-for script in preinst postinst; do
+for f in run log/run; do
+  install -Dm0755 "packaging/termux/service/$f" "$root$prefix/libexec/iptv-cleaner/service/$f"
+done
+for script in preinst postinst prerm; do
   install -Dm0755 "packaging/termux/$script" "$root/DEBIAN/$script"
 done
 cat > "$root/DEBIAN/control" <<EOF
