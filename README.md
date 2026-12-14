@@ -20,3 +20,5 @@ Development MVP: remote M3U aggregation, conservative channel matching, bounded 
 See [integration audit](docs/integration-audit.md), [deployment](docs/deployment.md), [admin](docs/admin.md), [SQLite](docs/sqlite.md) and [release gates](docs/release.md). Native CI remains required before release.
 
 Only add subscriptions and streams you are authorized to access. Never commit private URLs or tokens.
+
+Native installation: see [DEB/RPM packages](docs/packages.md) and [verified installer](docs/install.md). Package validation is required before publishing.

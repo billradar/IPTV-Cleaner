@@ -1,18 +1,20 @@
-name: Nightly and Stable draft
+name: Nightly and Stable release
 on:
   schedule:
     - cron: '0 0 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: Build only or prepare a stable draft (never publish)
+        description: Publish nightly prerelease, build only, or publish an explicitly requested stable release
         type: choice
         options:
           - nightly
+          - build-only
+          - stable
           - stable-draft
         default: nightly
       version:
-        description: Stable tag, e.g. v0.1.0 (stable-draft only)
+        description: Stable tag, e.g. v0.1.0 (stable or stable-draft)
         type: string
         required: false
 permissions:
@@ -23,17 +25,27 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-24.04
+    outputs:
+      package_version: ${{ steps.version.outputs.package_version }}
     steps:
       - name: Validate release request
+        id: version
         env:
           MODE: ${{ inputs.mode }}
           TAG: ${{ inputs.version }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "Release workflow requires main"; exit 1; }
-          if [[ "$MODE" == stable-draft ]]; then
-            [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid stable tag"; exit 1; }
-          fi
+          case "$MODE" in
+            stable|stable-draft)
+              [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid stable tag"; exit 1; }
+              version="${TAG#v}"
+              [[ "$version" != 0.0.0 ]]
+              ;;
+            nightly|build-only|"") version="0.0.$GITHUB_RUN_NUMBER" ;;
+            *) exit 1 ;;
+          esac
+          echo "package_version=$version" >> "$GITHUB_OUTPUT"
   native:
     needs: gate
     strategy:
@@ -106,10 +118,32 @@ jobs:
           docker run --rm --entrypoint /bin/sh iptv-cleaner:ci -c 'command -v ffmpeg && command -v ffprobe && command -v sqlite3 && test "$(id -u)" = 65532'
           docker run --rm -v /tmp/fixture.m3u:/fixture.m3u:ro iptv-cleaner:ci /fixture.m3u > /tmp/container.m3u
           cmp /tmp/fixture.m3u /tmp/container.m3u
+      - name: Install pinned nFPM
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Validate installer scripts
+        run: |
+          for script in install.sh packaging/build.sh packaging/test-packages.sh packaging/test-systemd.sh; do bash -n "$script"; done
+          for script in packaging/*inst.sh packaging/*prerm.sh packaging/postremove.sh packaging/init-config.sh; do sh -n "$script"; done
+          if bash install.sh invalid-tag; then exit 1; fi
+      - name: Build and validate release packages
+        env:
+          ARCH: ${{ matrix.arch }}
+          PKG_VERSION: ${{ needs.gate.outputs.package_version }}
+        run: |
+          set -euo pipefail
+          bash packaging/build.sh "$ARCH" 0.0.0 package/iptv-cleaner package-test/old
+          bash packaging/build.sh "$ARCH" "$PKG_VERSION" package/iptv-cleaner dist
+          bash packaging/test-packages.sh "$ARCH" 0.0.0 "$PKG_VERSION" package-test/old dist
+          bash packaging/test-systemd.sh "$ARCH" 0.0.0 "$PKG_VERSION" package-test/old dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
           if-no-files-found: error
           retention-days: 1
   image:
@@ -154,7 +188,7 @@ jobs:
           push: false
           outputs: type=oci,dest=/tmp/iptv-cleaner.oci.tar
   bundle:
-    needs: [native, image]
+    needs: [gate, native, image]
     runs-on: ubuntu-24.04
     steps:
       - name: Fetch and verify exact commit (SHA-1 or SHA-256)
@@ -192,21 +226,33 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Verify assets and checksum
+        env:
+          PKG_VERSION: ${{ needs.gate.outputs.package_version }}
         run: |
           set -euo pipefail
           test -s dist/iptv-cleaner-linux-amd64.tar.gz
           test -s dist/iptv-cleaner-linux-arm64.tar.gz
           git archive --format=tar.gz --prefix=IPTV-Cleaner/ "$GITHUB_SHA" > dist/source.tar.gz
-          (cd dist && sha256sum *.tar.gz > checksums.sha256 && sha256sum -c checksums.sha256)
+          cp install.sh dist/install.sh
+          (cd dist && bash -c '
+            set -euo pipefail
+            assets=(iptv-cleaner-linux-amd64.tar.gz iptv-cleaner-linux-arm64.tar.gz
+              "iptv-cleaner_${PKG_VERSION}_amd64.deb" "iptv-cleaner_${PKG_VERSION}_arm64.deb"
+              "iptv-cleaner-${PKG_VERSION}-1.x86_64.rpm" "iptv-cleaner-${PKG_VERSION}-1.aarch64.rpm"
+              source.tar.gz install.sh)
+            for asset in "${assets[@]}"; do test -s "$asset"; done
+            sha256sum "${assets[@]}" > checksums.sha256
+            sha256sum -c checksums.sha256
+          ')
       - uses: actions/upload-artifact@v4
         with:
           name: verified-release-bundle
           path: dist/
           if-no-files-found: error
           retention-days: 1
-  draft:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'stable-draft'
-    needs: bundle
+  publish:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'build-only')
+    needs: [gate, bundle]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -215,18 +261,57 @@ jobs:
         with:
           name: verified-release-bundle
           path: dist
-      - name: Create draft only
+      - name: Publish verified release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+          VERSION: ${{ inputs.version }}
+          PKG_VERSION: ${{ needs.gate.outputs.package_version }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then MODE=nightly; fi
+          case "$MODE" in
+            nightly)
+              TAG="nightly-$GITHUB_RUN_ID"
+              title="IPTV Cleaner Nightly $GITHUB_RUN_ID"
+              ;;
+            stable|stable-draft)
+              [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+              TAG="$VERSION"
+              title="IPTV Cleaner $TAG"
+              ;;
+            *) echo "Unknown publish mode"; exit 1 ;;
+          esac
+          assets=(iptv-cleaner-linux-amd64.tar.gz iptv-cleaner-linux-arm64.tar.gz
+            "iptv-cleaner_${PKG_VERSION}_amd64.deb" "iptv-cleaner_${PKG_VERSION}_arm64.deb"
+            "iptv-cleaner-${PKG_VERSION}-1.x86_64.rpm" "iptv-cleaner-${PKG_VERSION}-1.aarch64.rpm"
+            source.tar.gz install.sh checksums.sha256)
+          upload=()
+          for asset in "${assets[@]}"; do upload+=("dist/$asset"); done
+          for asset in "${assets[@]}"; do test -s "dist/$asset"; done
           (cd dist && sha256sum -c checksums.sha256)
+          # Refuse to overwrite or reuse an existing release/tag.
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite"; exit 1
           fi
           if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
             echo "Tag already exists; refusing to overwrite"; exit 1
           fi
-          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "IPTV Cleaner $TAG" --notes "Validated AMD64 and ARM64 build. Draft only; maintainer review required before publication."
+          args=()
+          if [[ "$MODE" == nightly ]]; then args+=(--prerelease --latest=false); fi
+          # Stage all nine verified assets before exposing a public release.
+          gh release create "$TAG" "${upload[@]}" \
+            --draft --target "$GITHUB_SHA" --title "$title" \
+            --notes "Validated Linux AMD64 and ARM64 builds and native container smoke tests. Source commit: $GITHUB_SHA. IPTV Cleaner remains an MVP; use authorized sources only." "${args[@]}"
+          expected="$(printf '%s\n' "${assets[@]}" | sort)"
+          actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
+          [[ "$actual" == "$expected" ]] || { echo "Asset set mismatch; leaving draft unpublished"; exit 1; }
+          if [[ "$MODE" == stable-draft ]]; then exit 0; fi
+          if [[ "$MODE" == nightly ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          gh release view "$TAG" --json url,isDraft,isPrerelease,tagName

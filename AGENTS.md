@@ -7,4 +7,4 @@
 - HTTP fetch/probe design must mitigate SSRF, DNS rebinding, redirects to private networks, unbounded data, subprocess hangs and excessive concurrency. LAN access must be explicitly enabled by administrators.
 - Use synthetic fixtures; CI must not depend on third-party live streams.
 - Run gofmt, go vet and go test before submission. Require native AMD64 and ARM64 build/smoke checks, plus multiarch image checks before release.
-- Do not merge PRs or publish stable releases without maintainer approval.
+- Do not merge PRs without maintainer approval. Public Nightly prereleases may publish automatically after all gates pass. Stable releases require an explicit maintainer-requested version and manual stable dispatch; never publish stable from a schedule.

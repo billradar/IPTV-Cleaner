@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, stack/release-automation]
+    branches: [main, stack/package-release]
   workflow_dispatch:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -72,9 +72,27 @@ jobs:
           printf '#EXTM3U\n#EXTINF:-1,Test\nhttps://example.test/live\n' > /tmp/test.m3u
           dist/iptv-cleaner-linux-$GOARCH /tmp/test.m3u > /tmp/out.m3u
           cmp /tmp/test.m3u /tmp/out.m3u
+      - name: Install pinned nFPM
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Validate installer scripts
+        run: |
+          for script in install.sh packaging/build.sh packaging/test-packages.sh packaging/test-systemd.sh; do bash -n "$script"; done
+          for script in packaging/*inst.sh packaging/*prerm.sh packaging/postremove.sh packaging/init-config.sh; do sh -n "$script"; done
+          if bash install.sh invalid-tag; then exit 1; fi
+      - name: Build and test native DEB/RPM lifecycle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          bash packaging/build.sh "$ARCH" 0.0.0 "dist/iptv-cleaner-linux-$ARCH" package-test/old
+          bash packaging/build.sh "$ARCH" 0.0.1 "dist/iptv-cleaner-linux-$ARCH" package-test/new
+          bash packaging/test-packages.sh "$ARCH" 0.0.0 0.0.1 package-test/old package-test/new
+          bash packaging/test-systemd.sh "$ARCH" 0.0.0 0.0.1 package-test/old package-test/new
       - name: Remove temporary build output
         if: always()
-        run: rm -rf dist /tmp/test.m3u /tmp/out.m3u
+        run: rm -rf dist package-test /tmp/test.m3u /tmp/out.m3u
   image:
     runs-on: ubuntu-24.04
     steps:
