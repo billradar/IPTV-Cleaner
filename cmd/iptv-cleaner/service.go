@@ -48,7 +48,7 @@ func loadConfig(path string) (config,error) {
 
 var blocked=[]netip.Prefix{
  netip.MustParsePrefix("0.0.0.0/8"),netip.MustParsePrefix("100.64.0.0/10"),
- netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.2.0/24"),
+ netip.MustParsePrefix("192.0.0.0/24"),netip.MustParsePrefix("192.0.2.0/24"),netip.MustParsePrefix("192.88.99.0/24"),
  netip.MustParsePrefix("198.18.0.0/15"),netip.MustParsePrefix("198.51.100.0/24"),
  netip.MustParsePrefix("203.0.113.0/24"),netip.MustParsePrefix("240.0.0.0/4"),
  netip.MustParsePrefix("2001::/23"),netip.MustParsePrefix("2001:db8::/32"),
@@ -90,7 +90,10 @@ func download(ctx context.Context,client *http.Client,address string,limit int,t
  r.Header.Set("User-Agent","IPTV-Cleaner/0.1")
  resp,e:=client.Do(r);if e!=nil{return nil,nil,errors.New("fetch failed")};defer resp.Body.Close()
  if resp.StatusCode!=200{return nil,nil,fmt.Errorf("HTTP status %d",resp.StatusCode)}
- b,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit)+1));if e!=nil{return nil,nil,errors.New("read failed")}
+ b,e:=io.ReadAll(io.LimitReader(resp.Body,int64(limit)+1));if e!=nil{
+  // Continuous transport streams may never close; retain a bounded partial sample only for probe requests.
+  if !truncate||len(b)<188*20||ctx.Err()!=nil||!isTransportSample(b){return nil,nil,errors.New("read failed")}
+ }
  if len(b)>limit{if !truncate{return nil,nil,errors.New("response too large")};b=b[:limit]}
  return b,resp.Request.URL,nil
 }
@@ -139,20 +142,24 @@ func mediaSample(ctx context.Context,client *http.Client,address string,depth in
  b,base,e:=download(ctx,client,address,maxSample,true);if e!=nil{return nil,e}
  if !bytes.HasPrefix(bytes.TrimSpace(b),[]byte("#EXTM3U")){return b,nil}
  if len(b)>256<<10{return nil,errors.New("HLS manifest too large")}
- var last,variant string
+ var last string
+ var variants []variantCandidate
+ var pendingBandwidth int64
+ pendingVariant:=false
  isMaster:=false
  for _,l:=range strings.Split(string(b),"\n"){
   l=strings.TrimSpace(l)
   if strings.HasPrefix(l,"#EXT-X-ENDLIST")||strings.HasPrefix(l,"#EXT-X-BYTERANGE")||strings.HasPrefix(l,"#EXT-X-MAP")||strings.HasPrefix(l,"#EXT-X-KEY")||strings.HasPrefix(l,"#EXT-X-SESSION-KEY"){return nil,errors.New("unsupported or ended HLS")}
-  if strings.HasPrefix(l,"#EXT-X-STREAM-INF:"){isMaster=true}
-  if l!=""&&!strings.HasPrefix(l,"#"){last=l;if isMaster&&variant==""{variant=l}}
+  if strings.HasPrefix(l,"#EXT-X-STREAM-INF:"){isMaster=true;pendingVariant=true;pendingBandwidth=hlsBandwidth(l);continue}
+  if l!=""&&!strings.HasPrefix(l,"#"){last=l;if pendingVariant{variants=append(variants,variantCandidate{l,pendingBandwidth});pendingVariant=false}}
  }
- if isMaster{last=variant}
+ if isMaster{
+  sort.SliceStable(variants,func(i,j int)bool{return variants[i].bandwidth>variants[j].bandwidth})
+  for i,v:=range variants{if i>=3{break};if sample,err:=resolveMedia(ctx,client,base,v.uri,depth);err==nil&&isTransportSample(sample){return sample,nil}}
+  return nil,errors.New("no supported HLS variant")
+ }
  if last==""{return nil,errors.New("empty HLS")}
- u,e:=url.Parse(last);if e!=nil{return nil,errors.New("invalid HLS URI")}
- target:=base.ResolveReference(u)
- if base.Scheme=="https"&&target.Scheme!="https"{return nil,errors.New("TLS downgrade blocked")}
- return mediaSample(ctx,client,target.String(),depth+1)
+ return resolveMedia(ctx,client,base,last,depth)
 }
 type quality struct{ pixels int; latency time.Duration }
 func verifySample(ctx context.Context,b []byte)(int,error){
@@ -163,15 +170,15 @@ func verifySample(ctx context.Context,b []byte)(int,error){
  var meta struct{Streams []struct{Width,Height int}}
  if json.Unmarshal(raw,&meta)!=nil||len(meta.Streams)==0{return 0,errors.New("video unavailable")}
  v:=meta.Streams[0];if v.Width<1||v.Height<1||v.Width>8192||v.Height>8192{return 0,errors.New("unsupported dimensions")}
- cmd:=exec.CommandContext(ctx,"ffmpeg","-nostdin","-v","error","-protocol_whitelist","pipe","-f","mpegts","-threads","1","-i","pipe:0","-map","0:v:0","-frames:v","1","-threads","1","-progress","pipe:1","-f","null","-")
+ cmd:=exec.CommandContext(ctx,"ffmpeg","-nostdin","-v","error","-protocol_whitelist","pipe","-f","mpegts","-threads","1","-i","pipe:0","-map","0:v:0","-frames:v","2","-threads","1","-progress","pipe:1","-f","null","-")
  cmd.Stdin=bytes.NewReader(b)
  out,e:=cmd.Output();if e!=nil{return 0,errors.New("decode failed")}
- for _,line:=range strings.Split(string(out),"\n"){if strings.HasPrefix(line,"frame="){n,_:=strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line,"frame=")));if n>0{return v.Width*v.Height,nil}}}
- return 0,errors.New("no decoded frame")
+ for _,line:=range strings.Split(string(out),"\n"){if strings.HasPrefix(line,"frame="){n,_:=strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line,"frame=")));if n>=2{return v.Width*v.Height,nil}}}
+ return 0,errors.New("fewer than two decoded frames")
 }
 func probe(ctx context.Context,client *http.Client,e entry)(quality,error){
  if len(e.options)>0{return quality{},errors.New("playback options not supported by service probes")}
- ctx,cancel:=context.WithTimeout(ctx,35*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(ctx,60*time.Second);defer cancel()
  start:=time.Now()
  b,err:=mediaSample(ctx,client,e.address,0);if err!=nil{return quality{},err}
  latency:=time.Since(start)
