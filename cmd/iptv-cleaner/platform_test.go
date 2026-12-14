@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -87,5 +91,50 @@ func TestMobileNetwork(t *testing.T) {
 		if c.CheckRedirect(req(dest), []*http.Request{req("http://example.test/"), req("https://example.test/")}) == nil {
 			t.Fatal("unsafe redirect")
 		}
+	}
+}
+
+// Validate every address before dialing any, including after a redirect.
+// All sockets here terminate on a synthetic local test fixture.
+func TestMobilePinnedDNS(t *testing.T) {
+	public := netip.MustParseAddr("2606:4700:4700::1111")
+	private := netip.MustParseAddr("::ffff:127.0.0.1")
+	var lookups, dials, requests atomic.Int32
+	fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.TLS == nil || r.TLS.ServerName != "example.com" || r.Referer() != "" {
+			t.Error("TLS identity or referer")
+		}
+		http.Redirect(w, r, "https://other.example.test/final", http.StatusFound)
+	}))
+	defer fixture.Close()
+	client := checkedClient(func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		if network != "ip" {
+			t.Error("unexpected resolution")
+		}
+		if host == "example.com" {
+			return []netip.Addr{public}, nil
+		}
+		return []netip.Addr{public, private}, nil
+	}, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials.Add(1)
+		if addr != net.JoinHostPort(public.String(), "443") {
+			t.Error("did not pin address")
+		}
+		return new(net.Dialer).DialContext(ctx, network, fixture.Listener.Addr().String())
+	})
+	defer client.CloseIdleConnections()
+	pool := x509.NewCertPool()
+	pool.AddCert(fixture.Certificate())
+	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool}
+	_, _, err := download(context.Background(), client, "https://example.com/list?token=fixture", 512, false)
+	if err == nil || lookups.Load() != 2 || dials.Load() != 1 || requests.Load() != 1 {
+		t.Fatal("mixed answer reached dialer", lookups.Load(), dials.Load(), requests.Load())
+	}
+	req, _ := http.NewRequest("GET", "https://other.example.test/", nil)
+	req.Header.Set("Referer", "https://example.com/list?token=fixture")
+	if err := client.CheckRedirect(req, nil); err != nil || req.Referer() != "" {
+		t.Fatal("redirect leaked referer")
 	}
 }

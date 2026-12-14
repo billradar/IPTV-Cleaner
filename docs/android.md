@@ -76,3 +76,9 @@ Set ANDROID_NDK_HOME, then run bash packaging/android/build.sh arm64 (or
 amd64) from a clean commit. CGO is intentional: Android amd64 needs external
 linking, and both ABIs use Bionic DNS. Native ELF inspection is not a device test.
 See packaging/termux/build.sh for the separate package builder.
+
+Target the classic Termux application from F-Droid or the upstream GitHub
+release. The Play edition and builds subject to restrictions on executing
+files in the app directory have not been qualified. Go launches FFmpeg,
+FFprobe and SQLite directly; do not rely on shell wrappers to bypass an
+Android execution denial. See the [release lab requirements](release.md).

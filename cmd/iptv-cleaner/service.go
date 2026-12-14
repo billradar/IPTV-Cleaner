@@ -113,13 +113,16 @@ func safeURL(s string) (*url.URL, error) {
 }
 func publicClient() *http.Client {
 	d := net.Dialer{Timeout: 5 * time.Second}
+	return checkedClient(net.DefaultResolver.LookupNetIP, d.DialContext)
+}
+func checkedClient(resolve func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
 	tr := &http.Transport{Proxy: nil, MaxIdleConns: 16, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 8 * time.Second, MaxResponseHeaderBytes: 65536}
 	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, e := net.SplitHostPort(address)
 		if e != nil {
 			return nil, e
 		}
-		ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		ips, e := resolve(ctx, "ip", host)
 		if e != nil {
 			return nil, errors.New("DNS failed")
 		}
@@ -129,13 +132,15 @@ func publicClient() *http.Client {
 			}
 		}
 		for _, ip := range ips {
-			if conn, e := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); e == nil {
+			if conn, e := dial(ctx, network, net.JoinHostPort(ip.String(), port)); e == nil {
 				return conn, nil
 			}
 		}
 		return nil, errors.New("connection failed")
 	}
 	return &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		// Go may otherwise copy a private signed subscription query to another host.
+		r.Header.Del("Referer")
 		if len(via) >= 4 {
 			return errors.New("too many redirects")
 		}

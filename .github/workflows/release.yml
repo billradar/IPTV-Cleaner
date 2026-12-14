@@ -147,6 +147,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   image:
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     needs: gate
     runs-on: ubuntu-24.04
     steps:
@@ -187,8 +189,82 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           outputs: type=oci,dest=/tmp/iptv-cleaner.oci.tar
+      - name: Remove temporary OCI output
+        if: always()
+        run: rm -f /tmp/iptv-cleaner.oci.tar
+  android:
+    # Disabled unless an isolated, protected release lab is provisioned.
+    if: github.ref == 'refs/heads/main' && vars.IPTV_TERMUX_LAB == 'enabled'
+    needs: gate
+    environment: termux-release-lab
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    runs-on: [self-hosted, linux, x64, iptv-termux-lab]
+    timeout-minutes: 40
+    steps:
+      - name: Fetch and verify exact commit (SHA-1 or SHA-256)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          FETCH_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "$EXPECTED_SHA" in
+            *[!0-9a-f]*) echo "Invalid event SHA"; exit 1 ;;
+          esac
+          case "${#EXPECTED_SHA}" in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) echo "Unknown Git object format"; exit 1 ;;
+          esac
+          case "$FETCH_REF" in
+            refs/heads/*|refs/tags/*) ;;
+            *) echo "Unsupported event ref"; exit 1 ;;
+          esac
+          # Hosted runners start with an empty workspace. Never reuse a repo
+          # with an incompatible object format, or silently test a different SHA.
+          test ! -e .git
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin "+$FETCH_REF:refs/remotes/origin/ci"
+          test "$(git rev-parse --show-object-format)" = "$format"
+          git cat-file -e "$EXPECTED_SHA^{commit}"
+          git checkout --detach "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Build native Android PIE and verify embedded source
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME:?}/ndk/29.0.14206865"
+          if [[ ! -d "$ANDROID_NDK_HOME" ]]; then sdkmanager "ndk;29.0.14206865"; fi
+          bash packaging/android/build.sh "$ARCH"
+      - name: Validate actual Bionic and Termux installation on disposable devices
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.gate.outputs.package_version }}
+        run: bash packaging/android/lab.sh "$ARCH" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-qualified-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: dist/android-${{ matrix.arch }}/release/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove transient Android binaries and tests
+        if: always()
+        run: rm -rf -- dist/android-amd64 dist/android-arm64
   bundle:
-    needs: [gate, native, image]
+    # Android is additive: never admit incomplete results or weaken Linux.
+    needs: [gate, native, image, android]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.native.result == 'success' && needs.image.result == 'success' }}
+    outputs:
+      mobile: ${{ steps.assets.outputs.mobile }}
     runs-on: ubuntu-24.04
     steps:
       - name: Fetch and verify exact commit (SHA-1 or SHA-256)
@@ -225,8 +301,21 @@ jobs:
           pattern: release-linux-*
           path: dist
           merge-multiple: true
+      - uses: actions/setup-go@v5
+        if: needs.android.result == 'success'
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - uses: actions/download-artifact@v4
+        if: needs.android.result == 'success'
+        with:
+          pattern: android-qualified-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: mobile
+          merge-multiple: true
       - name: Verify assets and checksum
+        id: assets
         env:
+          LAB: ${{ needs.android.result }}
           PKG_VERSION: ${{ needs.gate.outputs.package_version }}
         run: |
           set -euo pipefail
@@ -234,12 +323,25 @@ jobs:
           test -s dist/iptv-cleaner-linux-arm64.tar.gz
           git archive --format=tar.gz --prefix=IPTV-Cleaner/ "$GITHUB_SHA" > dist/source.tar.gz
           cp install.sh dist/install.sh
+          export MOBILE=no
+          if [[ "$LAB" == success ]]; then
+            python3 packaging/android/qualify.py mobile dist
+            export MOBILE=yes
+          else
+            echo "Android assets excluded: device validation $LAB." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "mobile=$MOBILE" >> "$GITHUB_OUTPUT"
           (cd dist && bash -c '
             set -euo pipefail
             assets=(iptv-cleaner-linux-amd64.tar.gz iptv-cleaner-linux-arm64.tar.gz
               "iptv-cleaner_${PKG_VERSION}_amd64.deb" "iptv-cleaner_${PKG_VERSION}_arm64.deb"
               "iptv-cleaner-${PKG_VERSION}-1.x86_64.rpm" "iptv-cleaner-${PKG_VERSION}-1.aarch64.rpm"
               source.tar.gz install.sh)
+            if [[ "$MOBILE" == yes ]]; then
+              assets+=(iptv-cleaner-android-arm64.tar.gz iptv-cleaner-android-amd64.tar.gz
+                "iptv-cleaner-termux_${PKG_VERSION}_aarch64.deb" "iptv-cleaner-termux_${PKG_VERSION}_x86_64.deb")
+            fi
+            [[ "$(find . -mindepth 1 -maxdepth 1 -printf "%f\n" | sort)" == "$(printf "%s\n" "${assets[@]}" | sort)" ]]
             for asset in "${assets[@]}"; do test -s "$asset"; done
             sha256sum "${assets[@]}" > checksums.sha256
             sha256sum -c checksums.sha256
@@ -251,7 +353,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   publish:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'build-only')
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.bundle.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'build-only')) }}
     needs: [gate, bundle]
     runs-on: ubuntu-24.04
     permissions:
@@ -263,6 +365,7 @@ jobs:
           path: dist
       - name: Publish verified release
         env:
+          MOBILE: ${{ needs.bundle.outputs.mobile }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           MODE: ${{ inputs.mode }}
@@ -287,7 +390,19 @@ jobs:
           assets=(iptv-cleaner-linux-amd64.tar.gz iptv-cleaner-linux-arm64.tar.gz
             "iptv-cleaner_${PKG_VERSION}_amd64.deb" "iptv-cleaner_${PKG_VERSION}_arm64.deb"
             "iptv-cleaner-${PKG_VERSION}-1.x86_64.rpm" "iptv-cleaner-${PKG_VERSION}-1.aarch64.rpm"
-            source.tar.gz install.sh checksums.sha256)
+            source.tar.gz install.sh)
+          note='Android assets not included: no complete device qualification.'
+          case "$MOBILE" in
+            yes)
+              assets+=(iptv-cleaner-android-arm64.tar.gz iptv-cleaner-android-amd64.tar.gz
+                "iptv-cleaner-termux_${PKG_VERSION}_aarch64.deb" "iptv-cleaner-termux_${PKG_VERSION}_x86_64.deb")
+              note='Android arm64/amd64 and Termux packages verified on dedicated devices.' ;;
+            no) ;;
+            *) exit 1 ;;
+          esac
+          (cd dist && sha256sum "${assets[@]}" | cmp - checksums.sha256)
+          assets+=(checksums.sha256)
+          [[ "$(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" == "$(printf '%s\n' "${assets[@]}" | sort)" ]]
           upload=()
           for asset in "${assets[@]}"; do upload+=("dist/$asset"); done
           for asset in "${assets[@]}"; do test -s "dist/$asset"; done
@@ -301,10 +416,10 @@ jobs:
           fi
           args=()
           if [[ "$MODE" == nightly ]]; then args+=(--prerelease --latest=false); fi
-          # Stage all nine verified assets before exposing a public release.
+          # Stage only verified assets before exposing a public release.
           gh release create "$TAG" "${upload[@]}" \
             --draft --target "$GITHUB_SHA" --title "$title" \
-            --notes "Validated Linux AMD64 and ARM64 builds and native container smoke tests. Source commit: $GITHUB_SHA. IPTV Cleaner remains an MVP; use authorized sources only." "${args[@]}"
+            --notes "Validated Linux AMD64 and ARM64 builds and native container smoke tests. Source commit: $GITHUB_SHA. $note IPTV Cleaner remains an MVP; use authorized sources only." "${args[@]}"
           expected="$(printf '%s\n' "${assets[@]}" | sort)"
           actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
           [[ "$actual" == "$expected" ]] || { echo "Asset set mismatch; leaving draft unpublished"; exit 1; }
