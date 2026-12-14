@@ -21,12 +21,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 umask 022
 root="$tmp/pkg"
-install -Dm0755 "$binary" "$root$prefix/bin/iptv-cleaner"
-install -Dm0644 packaging/termux/config.default.json "$root$prefix/share/iptv-cleaner/config.default.json"
+install -Dm0700 "$binary" "$root$prefix/bin/iptv-cleaner"
+install -Dm0600 packaging/termux/config.default.json "$root$prefix/share/iptv-cleaner/config.default.json"
 for f in run log/run; do
-  install -Dm0755 "packaging/termux/service/$f" "$root$prefix/libexec/iptv-cleaner/service/$f"
+  install -Dm0700 "packaging/termux/service/$f" "$root$prefix/libexec/iptv-cleaner/service/$f"
 done
-for script in preinst postinst prerm; do
+# Restrict package-owned subdirectories, never chmod shared parents.
+chmod 0700 "$root$prefix/share/iptv-cleaner" "$root$prefix/libexec/iptv-cleaner"{,/service,/service/log}
+for script in preinst postinst prerm postrm; do
   install -Dm0755 "packaging/termux/$script" "$root/DEBIAN/$script"
 done
 cat > "$root/DEBIAN/control" <<EOF

@@ -82,6 +82,7 @@ jobs:
           for script in packaging/*inst.sh packaging/*prerm.sh packaging/postremove.sh packaging/init-config.sh; do sh -n "$script"; done
           bash packaging/termux/test-contract.sh
           python3 packaging/android/test-manifest.py
+          python3 -B packaging/android/test-receipt.py
           if bash install.sh invalid-tag; then exit 1; fi
       - name: Build and test native DEB/RPM lifecycle
         env:

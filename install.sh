@@ -66,7 +66,7 @@ download "$base/$asset" "$tmp/$asset"
 (cd "$tmp"; printf '%s  %s\n' "$digest" "$asset" | sha256sum -c -)
 if [[ "$format" == termux ]]; then
  version=${asset#iptv-cleaner-termux_}
- version=${version%_*}
+ version=${version%"_${rpmarch}.deb"}
  [[ "$(dpkg-deb -f "$tmp/$asset" Package)" == iptv-cleaner-termux &&
     "$(dpkg-deb -f "$tmp/$asset" Architecture)" == "$rpmarch" &&
     "$(dpkg-deb -f "$tmp/$asset" Version)" == "$version" ]] ||

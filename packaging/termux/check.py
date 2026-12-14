@@ -21,7 +21,8 @@ def verify_tar(data, files, controls=False):
             require(name not in seen, "duplicate entry")
             seen.add(name)
             if entry.isdir():
-                require(name in dirs and entry.mode == 0o755, "directory")
+                mode = 0o700 if "iptv-cleaner" in Path(name).parts else 0o755
+                require(name in dirs and entry.mode == mode, "directory")
                 continue
             require(entry.isfile() and name in files, "unexpected entry")
             mode, expected = files[name]
@@ -53,12 +54,12 @@ def main():
         require(value.strip() == expected, key)
     root = "data/data/com.termux/files/usr/"
     src = Path(__file__).parent
-    controls = {s: (0o755, src / s) for s in ("preinst", "postinst", "prerm")}
+    controls = {s: (0o755, src / s) for s in ("preinst", "postinst", "prerm", "postrm")}
     controls["control"] = (0o644, None)
-    files = {"bin/iptv-cleaner": (0o755, Path(binary)),
-             "share/iptv-cleaner/config.default.json": (0o644, src / "config.default.json")}
+    files = {"bin/iptv-cleaner": (0o700, Path(binary)),
+             "share/iptv-cleaner/config.default.json": (0o600, src / "config.default.json")}
     for script in ("run", "log/run"):
-        files["libexec/iptv-cleaner/service/" + script] = (0o755, src / "service" / script)
+        files["libexec/iptv-cleaner/service/" + script] = (0o700, src / "service" / script)
     verify_tar(subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", path]), controls, True)
     verify_tar(subprocess.check_output(["dpkg-deb", "--fsys-tarfile", path]),
                {root + k: v for k, v in files.items()})

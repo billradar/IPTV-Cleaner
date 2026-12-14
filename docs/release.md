@@ -71,3 +71,32 @@ retention. Recreate disposable devices after each run, including failures.
 No wake locks, root commands, SELinux changes or Android settings changes.
 Results do not establish long-term battery behavior, DNS64 operation or
 compatibility with arbitrary ROMs.
+
+The SSH session must expose the actual TERMUX_APK_RELEASE (GITHUB or
+F_DROID), PREFIX and HOME. Also install jq on the lab devices. The read-only
+guard checks the exact opt-in marker, user, prefix, edition, ABI, API, SELinux
+and absence of existing installations before staging and again on the device.
+Leave the lab disabled if the true app environment cannot be established.
+
+Provide a **lab-local synthetic HTTPS fixture**. Put just its lower-case DNS
+hostname in $HOME/.iptv-fixture-host on each disposable device. Use a dedicated
+maintainer-controlled DNS name, an address from the lab's publicly routable
+range, and a valid certificate trusted by unmodified Termux CA roots. Route
+it inside the isolated lab and restrict test egress to the fixture and DNS.
+Do not point it at a subscriber feed or exempt private IPs from SSRF checks.
+On that host serve these two static files under /iptv-test/ without redirects:
+
+    printf '#EXTM3U\n#EXTINF:-1,Fixture\nsample.ts\n' > fixture.m3u
+    ffmpeg -v error -f lavfi -i color=size=320x240:rate=25:color=blue \
+      -t 1 -c:v mpeg2video -threads 1 -f mpegts sample.ts
+
+Qualification requires a successful service refresh of this fixture through
+the normal resolver and TLS stack, authenticated status and playlist output,
+an actual SQLite sample-count increase across active upgrade, a disabled
+reinstall, restart, enable/disable and active removal with retained state.
+The baseline upgrade package uses the same source under a lower version;
+this is a lifecycle check, not migration testing from an older codebase.
+IPv4 and IPv6 loopback tests are not proof of external dual-stack routing.
+The device receipt records API, ABI, edition, test scope and hashes of the
+tested DEB and executable; the bundle job compares them to the release DEB
+and the executable inside its tarball as well as the archive hashes.
