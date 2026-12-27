@@ -1,5 +1,9 @@
 # Engineering rules
 
+When Codex contributes to a change, preserve the original author and other co-authors. Include the following trailer exactly once in the final trailer block of the commit or squash message, separated from the body by a blank line.
+
+    Co-authored-by: Codex <noreply@openai.com>
+
 - Linux AMD64 and ARM64 are mandatory, equal release targets. Avoid architecture-specific assumptions; test on both natively before releases.
 - The service generates playlists; never introduce continuous video relaying or transcoding without a separate approved design.
 - Preserve signed URLs, query strings and playback options. Never log secrets or commit private subscriptions.
